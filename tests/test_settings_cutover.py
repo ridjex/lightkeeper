@@ -440,26 +440,28 @@ class CutoverTests(unittest.TestCase):
     @unittest.skipUnless(importlib.util.find_spec('rich'), 'Rich is optional')
     def test_screen_settings_path_dry_marker_withheld_and_change_text(self):
         from rich.console import Console
-        from lightkeeper.ui.rich_view import render
+        from lightkeeper.ui.rich_view import header_lines, row_data
         self.save(post='dry-run', allowed=())
         self.reload()
         self.runner.tick()
         output = io.StringIO()
         with patch.object(Path, 'home', return_value=self.root):
             console = Console(file=output, width=240, height=30, force_terminal=False)
-            console.print(render(self.observer.snapshot, 0, 240, 30, ascii=True))
-        text = ' '.join(output.getvalue().split())
-        self.assertIn('settings ~/config', text)
-        self.assertIn('dry withheld: approve disabled', text)
-        self.assertNotIn('rules ' + self.settings.judgement(REPO).hash, text)
+            console.print(header_lines(self.observer.snapshot, 0, 240, ascii=True))
+        screen = self.observer.snapshot
+        _, cells = row_data(screen, screen.watching, 0, 240, ascii=True)
+        header, row = ' '.join(output.getvalue().split()), ' '.join(cell.plain for cell in cells[0])
+        self.assertIn('settings ~/config', header)
+        self.assertIn('dry withheld: approve disabled', row)
+        self.assertNotIn('rules ' + self.settings.judgement(REPO).hash, header + row)
         self.settings = dataclasses.replace(self.settings, rules='New rules')
         self.save()
         self.reload()
         self.reviewer.decisions.append(APPROVE)
         self.runner.tick()
-        output = io.StringIO()
-        Console(file=output, width=240, height=30).print(render(self.observer.snapshot, 0, 240, 30, ascii=True))
-        self.assertIn('(rules changed)', output.getvalue())
+        screen = self.observer.snapshot
+        _, cells = row_data(screen, screen.history, 0, 240, ascii=True, historical=True)
+        self.assertIn('(rules changed)', cells[0][-1].plain)
 
 
 class StartupTests(unittest.TestCase):

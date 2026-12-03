@@ -21,6 +21,15 @@ rows; it hides if its slot would leave no room for a History row. The Watching m
 if alerts and the fixed blocks together exceed the terminal height, Overview scrolls to keep History
 reachable.
 
+Watching shows rows that need you first, then the one being reviewed, then unfinished rows (waiting, comment,
+changes, a dry run that would approve), then approved rows; inside each group the newest state change comes
+first. Approved pull requests whose state has not changed for more than 24 hours fold into one last row, such as
+`31 approved, waiting for merge · oldest 764h · f shows them`. `f`, or `Enter` on that row, shows them; `f` folds
+them again. The fold lasts for the session and changes nothing else: "WATCHING n" counts every row, alerts and
+`--status` are the same, and a folded row that starts to need you leaves the fold.
+A refresh keeps the cursor on the same item (or the nearest row when it is gone) and the scroll position where you
+left it; a table whose rows did not change is not rebuilt. If the cursor is off screen, the next arrow key shows it.
+
 Needs-you items appear first in Alerts as bold amber `◆` lines. The header badge `◆ N needs you` uses
 bold reverse video when nonzero, Watching and PR detail show `needs you`, and the nighttime lighthouse
 beam turns amber (not in ASCII or NO_COLOR modes, where the badge carries the information). `Enter` on an alert opens PR detail; `o` opens GitHub from either place, and `A` in
@@ -108,7 +117,8 @@ Everything remains a two-dimensional big-pixel picture made from literal Rich Te
 | `m` | Menu: every screen, action and setting |
 | `↑` / `↓`, `Tab` | Previous/next row; next section |
 | `n` | Next item needing you |
-| `Enter` | Open PR detail; deployment opens its run; needs-you alert opens its item; other alerts expand/collapse |
+| `f` | Show or fold the approvals older than 24 hours |
+| `Enter` | Open PR detail; deployment opens its run; needs-you alert opens its item; other alerts expand/collapse; the folded row unfolds |
 | `o`, `r` | Open the selected item on GitHub; check now |
 | `?`, `q` | Toggle key help; quit |
 | `t`, `c` (alert) | Run its named check through the Runner; copy a fix command when available |

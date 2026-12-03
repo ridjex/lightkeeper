@@ -255,10 +255,10 @@ class PauseTests(unittest.TestCase):
     @unittest.skipUnless(importlib.util.find_spec("rich"), "Rich is optional")
     def test_identity_header_pending_ok_failed_and_ascii(self):
         from rich.console import Console
-        from lightkeeper.ui.rich_view import render
+        from lightkeeper.ui.rich_view import header_lines
         for identity, mark, ascii in ((None, "…", False), (OK, "✓", False), (BAD, "✗", False), (OK, "ok", True)):
             with self.subTest(mark=mark):
                 self.observer("engine_identity", identity=identity, name="claude", profile="test-profile")
                 console = Console(width=160, record=True, file=io.StringIO(), color_system=None)
-                console.print(render(self.observer.snapshot, 0, 160, 30, ascii))
+                console.print(header_lines(self.observer.snapshot, 0, 160, ascii))
                 self.assertIn(f"claude test-profile {mark}", console.export_text())

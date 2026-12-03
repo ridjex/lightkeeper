@@ -482,7 +482,7 @@ class PilotTests(IsolatedAsyncioTestCase):
             await pilot.press(*(['down'] * 7))
             self.assertEqual(app.selected[0], 'history')
             await pilot.press('up')
-            self.assertEqual(app.selected[1].item.kind, 'deployment')
+            self.assertEqual((app.selected[0], app.selected[1].item.number), ('watching', 3))  # the oldest approval
             await pilot.press('tab')
             self.assertEqual(app.selected[0], 'history')
             await pilot.press('tab')
@@ -528,7 +528,7 @@ class PilotTests(IsolatedAsyncioTestCase):
             await pilot.press('o')
             await app.workers.wait_for_complete()
             app.opener.assert_called_once_with('https://github.com/example/widget/pull/1')
-            await pilot.press('escape', 'tab', 'up', 'enter')
+            await pilot.press('escape', 'n', 'down', 'enter')
             await app.workers.wait_for_complete()
             app.opener.assert_called_with('https://github.com/example/widget/actions/runs/100')
             await pilot.press('r')
@@ -607,7 +607,7 @@ class PilotTests(IsolatedAsyncioTestCase):
     async def test_selection_survives_new_head_reorder_and_vanished_row(self):
         app = self.app()
         async with app.run_test(size=(200, 40)) as pilot:
-            await pilot.press('tab', 'down')
+            await pilot.press('tab', *(['down'] * 4))
             selected = app.selected[1]
             self.assertEqual(selected.item.number, 2)
             screen = app.observer.snapshot
@@ -617,7 +617,8 @@ class PilotTests(IsolatedAsyncioTestCase):
             await pilot.pause()
             self.assertEqual(app.selected[1].item.identity, selected.item.identity)
             self.assertEqual(app.selected[1].item.head, 'new-head')
-            self.assertEqual(app.cursor, len(screen.alerts))  # sorting moved the row, identity kept it selected
+            # Sorting moved the row up (older than the other needs-you row); identity kept it selected.
+            self.assertEqual(app.cursor, len(screen.alerts) + 1)
             nearest = app.rows[app.cursor + 1]
             app.observer.snapshot = replace(screen, watching=tuple(r for r in screen.watching if r != selected))
             app.refresh_snapshot()

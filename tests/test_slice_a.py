@@ -229,13 +229,13 @@ class IdentityTests(unittest.TestCase):
     @unittest.skipUnless(importlib.util.find_spec("rich"), "Rich is optional")
     def test_header_is_dim_until_checked_and_red_on_lookup_failure(self):
         from rich.console import Console
-        from lightkeeper.ui.rich_view import render
+        from lightkeeper.ui.rich_view import header_lines
         observer = Observer(Projection(), Runtime(login="me"))
         console = Console(width=140, height=30)
         for ascii in (False, True):
             for failed in (False, True):
                 observer("condition", key="gh_identity", text="lookup failed" if failed else None)
-                segments = list(console.render(render(observer.snapshot, 0, 140, 30, ascii)))
+                segments = list(console.render(header_lines(observer.snapshot, 0, 140, ascii)))
                 identity = next(s for s in segments if "gh " in s.text)
                 if failed:
                     self.assertIn("gh x unknown" if ascii else "gh ✗ unknown", identity.text)

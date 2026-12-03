@@ -1,4 +1,4 @@
-"""Shared literal formatting and static Rich rendering; no live screen."""
+"""Shared literal formatting in Rich Text; no live screen."""
 import re
 import unicodedata
 from datetime import datetime
@@ -32,6 +32,7 @@ SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 # What the screen draws itself, for LIGHTKEEPER_ASCII and non-UTF-8 terminals.
 ASCII_SYMBOLS = str.maketrans({"·": "|", "…": "...", "×": "x", "•": "-", "↑": "Up/", "↓": "Down",
                                "◆": "#", "▲": "^"})
+ACCESS_OK = "access ok · default branch "  # how __main__.check_repo starts a successful result
 # Strip complete escape sequences before stripping remaining control/format characters.
 ESCAPES = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-_]")
 
@@ -52,6 +53,11 @@ def multiline(value="", style="") -> Text:
 def symbols(value, ascii=False):
     """The screen's own wording; user content is never passed through here."""
     return value.translate(ASCII_SYMBOLS) if ascii else value
+
+
+def access_text(value, ascii=False):
+    """Convert the separator of an access check's result; the branch name after it stays as it is."""
+    return symbols(ACCESS_OK, ascii) + value[len(ACCESS_OK):] if value.startswith(ACCESS_OK) else value
 
 
 def fit(value: Text, width: int, ascii=False) -> Text:
@@ -327,67 +333,6 @@ def row_data(screen, rows, mono_now, width, ascii=False, historical=False):
             cells.append(text(age(seconds), "dim"))
         result.append(cells)
     return widths, result
-
-
-def rows_table(screen, rows, mono_now, width, ascii=False, historical=False):
-    widths, cells = row_data(screen, rows, mono_now, width, ascii, historical)
-    table = Table(box=None, show_header=False, expand=True, padding=(0, 1), pad_edge=True)
-    for index, w in enumerate(widths):
-        right = (historical and index == 0) or (not historical and index == len(widths) - 1)
-        table.add_column(width=w, ratio=1 if w is None else None, no_wrap=True, overflow="ellipsis",
-                         justify="right" if right else "left")
-    for row in cells:
-        table.add_row(*row)
-    return table
-
-
-def render(screen: Screen, mono_now: float, width: int, height: int, ascii: bool = False):
-    runtime = screen.runtime
-    parts = list(header_lines(screen, mono_now, width, ascii).renderables)
-    alert_lines = []
-    alerts = tuple(a for a in screen.alerts if a.key != "reviewer_paused" or
-                   not runtime.reviewer_paused_until or mono_now < runtime.reviewer_paused_until)
-    for alert in alerts[:3]:
-        message = alert.text
-        if alert.key == "reviewer_paused" and runtime.reviewer_paused_until:
-            message += f"; resumes in {countdown(runtime.reviewer_paused_until - mono_now)}"
-        mark = ("#" if ascii else "◆") if alert.level == "needs_you" else ("^" if ascii else "▲")
-        style = "bold yellow" if alert.level == "needs_you" else "red" if alert.level == "error" else "yellow"
-        alert_lines.append(text(f" {mark} {message}", style))
-    if len(alerts) > 3:
-        alert_lines.append(text(f" +{len(alerts) - 3} more alerts", "yellow"))
-    # Reserve header, headings, footer, alerts; then remove blanks, history, ordinary watching rows.
-    watching = sorted(screen.watching, key=lambda r: (not bool(r.needs_you), r.state != "reviewing", r.since))
-    history = list(screen.history[:10])
-    base = 5 + len(alert_lines)
-    blanks = 4 if alert_lines else 3
-    blanks = max(0, min(blanks, height - base - len(watching) - len(history)))
-    while base + blanks + len(watching) + len(history) > height and len(history) > 3:
-        history.pop()
-    capacity = max(sum(bool(r.needs_you) for r in watching), height - base - blanks - len(history))
-    hidden = 0
-    if len(watching) > capacity:
-        keep = max(sum(bool(r.needs_you) for r in watching), capacity - 1)
-        hidden, watching = len(watching) - keep, watching[:keep]
-    def gap():
-        nonlocal blanks
-        if blanks:
-            parts.append(text())
-            blanks -= 1
-    gap()
-    parts.extend(alert_lines)
-    if alert_lines:
-        gap()
-    parts.append(text(f" WATCHING {len(screen.watching)}", "bold"))
-    parts.append(rows_table(screen, watching, mono_now, width, ascii))
-    if hidden:
-        parts.append(text(f" +{hidden} more", "dim"))
-    gap()
-    parts.append(text(f" HISTORY latest {len(history)}", "bold"))
-    parts.append(rows_table(screen, history, mono_now, width, ascii, True))
-    gap()
-    parts.append(text(f" Ctrl-C to stop · log {screen.log_path} · details: lightkeeper --status", "dim"))
-    return Group(*parts)
 
 
 def print_summary(screen, console, ascii=False):

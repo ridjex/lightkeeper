@@ -13,7 +13,7 @@ from ..settings import validate_settings_file, validate_template
 from .editing import nonempty_utf8
 from .editor import open_editor
 from .repos import SettingsCache, error_text
-from .rich_view import age, footer_text, header_lines, multiline as text, symbols
+from .rich_view import access_text, age, footer_text, header_lines, multiline as text, symbols
 
 
 class AgentPanel(Screen):
@@ -85,7 +85,7 @@ class AgentPanel(Screen):
             f"Notifications: {'on' if rt.notifications else 'off'}\n"
             f"{self.app.screen_rate()}\n"
             f"Uptime: {age(max(0, self.app.clock() - rt.started_at))}"))
-        result = rt.last_command.text if rt.last_command else ""
+        result = access_text(rt.last_command.text, self.app.ascii) if rt.last_command else ""
         self.query_one("#agent-footer", Static).update(footer_text(
             3, "t probe · c copy fix · e settings · r rules · T template · Esc back",
             self._load_error or self.message or result, self.app.ascii))

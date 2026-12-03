@@ -1,6 +1,7 @@
 """Textual Overview over immutable snapshots; the runner alone owns work and writes."""
 from collections import deque
-from dataclasses import asdict, replace
+from dataclasses import asdict, dataclass, replace
+from datetime import datetime
 import logging
 import os
 import queue
@@ -11,17 +12,20 @@ import webbrowser
 from uuid import uuid4
 
 from rich.console import Console
+from rich.segment import Segment
 from textual import events
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical
+from textual.coordinate import Coordinate
 from textual.screen import ModalScreen
+from textual.strip import Strip
 from textual.widgets import DataTable, Input, Static
 
 from ..commands import Command
 from .idle import Look
 from .idle_widget import IdlePanel
-from .project import label
+from .project import label, settled_approval, watching_order
 from .platform import clipboard as system_clipboard, open_folder
 from .detail import ConfirmOwnerApprove, PRDetail, offers_owner_approve
 from .agent import AgentPanel
@@ -29,8 +33,29 @@ from .screen_trace import ScreenTrace
 from .editor import Editor
 from .repos import Repositories, RepoForm, read_settings, error_text
 from .menu import Menu, ScreenForm
-from .rich_view import (age, countdown, fit, footer_text, glyph, header_group, header_parts, idle_panel, multiline,
-                        print_summary, row_data, symbols, text)
+from .rich_view import (access_text, age, countdown, fit, footer_text, glyph, header_group, header_parts, idle_panel,
+                        multiline, print_summary, row_data, symbols, text)
+
+# An approval that nobody merged for a day is no longer news: it folds until its state changes.
+FOLD_AFTER_S = 24 * 3600
+
+
+@dataclass(frozen=True)
+class FoldRow:
+    """The summary row that stands in for the old approvals."""
+    rows: tuple
+    state = "approved"
+    needs_you = None
+
+
+def fold_old_approvals(rows, wall_now):
+    """`rows` with the old approved pull requests replaced by one FoldRow at the end."""
+    shown, old = [], []
+    for row in rows:
+        fold = (row.item.kind == "pr" and settled_approval(row) and not row.needs_you
+                and wall_now - row.since > FOLD_AFTER_S)
+        (old if fold else shown).append(row)
+    return [*shown, FoldRow(tuple(old))] if old else shown
 
 
 class OverviewTable(DataTable, inherit_bindings=False):
@@ -39,6 +64,39 @@ class OverviewTable(DataTable, inherit_bindings=False):
     def on_click(self, event):
         event.prevent_default()
         event.stop()
+
+    summary = None  # the text of the last row when it is a FoldRow
+
+    def refill(self, widths, rows, row_height=1, summary=None):
+        """Replace every row. The scroll offset stays: clear() resets it, and its cursor watcher would
+        scroll to the cursor later, so the cursor moves without watchers."""
+        x, y = self.scroll_x, self.scroll_y
+        self.set_reactive(DataTable.cursor_coordinate, Coordinate(0, 0))
+        self.clear(columns=True)
+        self.summary = summary
+        for index, width in enumerate(widths):
+            self.add_column(text(), key=str(index), width=width)
+        for index, cells in enumerate(rows):
+            self.add_row(*cells, key=str(index), height=row_height)
+        self.scroll_to(x, y, animate=False, force=True, immediate=True)
+
+    def place_cursor(self, row):
+        """Move the cursor without scrolling to it."""
+        if row != self.cursor_row:
+            self.set_reactive(DataTable.cursor_coordinate, Coordinate(row, 0))
+            self.refresh()
+
+    def render_line(self, y):
+        strip = super().render_line(y)
+        if self.summary is None or y + self.scroll_offset.y != self.row_count - 1:
+            return strip
+        # A DataTable cell cannot span columns, so the text is drawn over them, from the item column on.
+        start = sum(column.get_render_width(self) for column in self.ordered_columns[:2]) + self.cell_padding
+        width = max(0, strip.cell_length - start)
+        shown = fit(text(self.summary), width, self.app.ascii)
+        shown.pad_right(width - shown.cell_len)
+        style = next((segment.style for segment in strip.crop(start, start + 1)), None)
+        return Strip.join([strip.crop(0, start), Strip([Segment(shown.plain, style)], width)])
 
 
 class TextualApp(App):
@@ -59,6 +117,7 @@ class TextualApp(App):
         Binding("up", "move(-1)", "Previous", priority=True),
         Binding("down", "move(1)", "Next", priority=True),
         Binding("tab", "section", "Next section", priority=True),
+        Binding("f", "fold", "Fold old approvals", priority=True),
         Binding("n", "needs_you", "Needs you", priority=True),
         Binding("enter", "open_detail", "Open", priority=True),
         Binding("o", "open_url", "GitHub", priority=True),
@@ -108,6 +167,8 @@ class TextualApp(App):
         self.help_visible = False
         self.message = ""
         self.expanded_alerts = set()
+        self.folded = True  # for this session only
+        self._table_keys = {}  # section -> what its table was last filled from
         self._disk_jobs = deque()
         self._disk_busy = False
         self._screen_settings = None
@@ -357,52 +418,97 @@ class TextualApp(App):
         section, row = entry
         if section == "alerts":
             return section, row.key
+        if isinstance(row, FoldRow):
+            return section, "fold"
         # Distinguish repeated history entries, while a Watching head change keeps selection.
         return (section, row.item.identity, row.item.head, row.at) if section == "history" else (
             section, row.item.identity)
 
     def rebuild_rows(self, screen, now, width):
-        previous = self.selected
-        identity = self.row_identity(previous) if previous else None
-        watching = sorted(screen.watching, key=lambda r: (not bool(r.needs_you), r.state != "reviewing", r.since))
-        groups = (screen.alerts, watching, screen.history)
-        self.rows = [(section, row) for section, group in zip(self.SECTIONS, groups) for row in group]
-        identities = [self.row_identity(entry) for entry in self.rows]
-        if identity in identities:
-            self.cursor = identities.index(identity)
-        else:
-            self.cursor = min(self.cursor, max(0, len(self.rows) - 1))
-        for section, group in zip(self.SECTIONS, groups):
-            table = self.query_one(f"#{section}", DataTable)
-            table.clear(columns=True)
+        watching = sorted(screen.watching, key=watching_order)
+        shown = fold_old_approvals(watching, screen.wall_now) if self.folded else watching
+        groups = (screen.alerts, shown, screen.history)
+        rows = [(section, row) for section, group in zip(self.SECTIONS, groups) for row in group]
+        self.cursor = self.follow_selection(rows)
+        self.rows = rows
+        totals = (len(screen.alerts), len(watching), len(screen.history))
+        for section, group, total in zip(self.SECTIONS, groups, totals):
+            table = self.query_one(f"#{section}", OverviewTable)
             heading = self.query_one(f"#{section}-heading", Static)
-            heading.update(text(f" {section.upper()} {len(group)}", "bold"))
             heading.display = table.display = bool(group) or section != "alerts"
             if section == "watching" and not group:
                 table.display = False
+            key = self.table_key(section, group, screen, now, width)
+            if key == self._table_keys.get(section):
                 continue
-            if not group and section != "alerts":
-                widths = [max(1, width - 3)]
-                cells = [[text("no reviews yet today", "dim")]]
-            elif section == "alerts":
-                widths, cells = [max(1, width - 3)], [[self.alert_text(row, screen, now, width)] for row in group]
-            else:
-                widths, cells = row_data(screen, group, now, width, self.ascii, section == "history")
-                # DataTable needs concrete widths; why takes the remaining space, as in Rich.
-                widths = [max(1, width - 1 - sum(w or 0 for w in widths) - 2 * len(widths))
-                          if w is None else w for w in widths]
-            for index, cell_width in enumerate(widths):
-                table.add_column(text(), key=str(index), width=cell_width)
-            for row_index, row_cells in enumerate(cells):
-                for index, (cell, cell_width) in enumerate(zip(row_cells, widths)):
-                    if section != "alerts":
-                        fit(cell, cell_width, self.ascii)
-                    if group and section != "alerts" and ((section == "history" and index == 0)
-                                                or (section == "watching" and index == len(widths) - 1)):
-                        cell.pad_left(max(0, cell_width - cell.cell_len))
-                table.add_row(*row_cells, key=str(row_index), height=None if section == "alerts" else 1)
+            self._table_keys.pop(section, None)  # after an error below the next refresh starts over
+            heading.update(text(f" {section.upper()} {total}", "bold"))
+            self.fill_table(table, section, group, screen, now, width)
+            self._table_keys[section] = key
         self.refresh_idle(screen, now, width, force=True)
-        self.show_selection(focus=not isinstance(self.focused, Input))
+        self.refresh_timed_cells(screen, now)
+        self.show_selection(focus=not isinstance(self.focused, Input), scroll=False)
+
+    def follow_selection(self, rows):
+        """The index in `rows` of the selected item, or of the nearest row that is still there."""
+        if not self.selected:
+            return 0
+        selected_section, selected = self.selected
+        position = {self.row_identity(entry): index for index, entry in reversed(list(enumerate(rows)))}
+        wanted = [self.row_identity(self.selected)]
+        if isinstance(selected, FoldRow):  # unfolded: continue on the first row it stood for
+            wanted.append(("watching", selected.rows[0].item.identity))
+        for section, row in rows:
+            if isinstance(row, FoldRow) and any(wanted[0] == ("watching", r.item.identity) for r in row.rows):
+                wanted.append((section, "fold"))
+        # Nearest: the same section first, then by distance, and the next row before the previous one.
+        near = sorted(range(len(self.rows)), key=lambda i: (self.rows[i][0] != selected_section,
+                                                            abs(i - self.cursor), i < self.cursor))
+        wanted += [self.row_identity(self.rows[i]) for i in near]
+        return next((position[identity] for identity in wanted if identity in position),
+                    min(self.cursor, max(0, len(rows) - 1)))
+
+    def table_key(self, section, group, screen, now, width):
+        """Everything the table shows, except the clocks that refresh_timed_cells keeps current."""
+        if section == "alerts":
+            lines = [self.alert_text(alert, screen, now, width) for alert in group]
+            return width, tuple((alert.key, line.plain, line.style) for alert, line in zip(group, lines))
+        # History shows the time of today's rows and the weekday of older ones.
+        day = datetime.fromtimestamp(screen.wall_now).date() if section == "history" else None
+        return (width, self.ascii, screen.runtime.repos, day,
+                tuple(self.fold_text(row, screen) if isinstance(row, FoldRow) else row for row in group))
+
+    def fold_text(self, fold, screen):
+        oldest = age(screen.wall_now - min(row.since for row in fold.rows))
+        return symbols(f"{len(fold.rows)} approved, waiting for merge · oldest {oldest} · f shows them", self.ascii)
+
+    def fill_table(self, table, section, group, screen, now, width):
+        if section == "watching" and not group:
+            table.refill([], [])
+            return
+        if section == "alerts":
+            table.refill([max(1, width - 3)], [[self.alert_text(row, screen, now, width)] for row in group],
+                         row_height=None)
+            return
+        if not group:
+            table.refill([max(1, width - 3)], [[text("no reviews yet today", "dim")]])
+            return
+        fold = group[-1] if isinstance(group[-1], FoldRow) else None
+        items = group[:-1] if fold else group
+        widths, cells = row_data(screen, items, now, width, self.ascii, section == "history")
+        # DataTable needs concrete widths; why takes the remaining space, as in Rich.
+        widths = [max(1, width - 1 - sum(w or 0 for w in widths) - 2 * len(widths))
+                  if w is None else w for w in widths]
+        for row_cells in cells:
+            for index, (cell, cell_width) in enumerate(zip(row_cells, widths)):
+                fit(cell, cell_width, self.ascii)
+                if index == (0 if section == "history" else len(widths) - 1):
+                    cell.pad_left(max(0, cell_width - cell.cell_len))
+        summary = self.fold_text(fold, screen) if fold else None
+        if fold:
+            cells.append([text(" "), glyph(fold.state, now, self.ascii), text(summary, "dim"),
+                          *(text() for _ in widths[3:])])
+        table.refill(widths, cells, summary=summary)
 
     def refresh_idle(self, screen, now, width, *, force=False):
         panels = self.overview.query("#idle, #idle-above")
@@ -416,7 +522,7 @@ class TextualApp(App):
         panel = above if always else inside
         # Header, both headings, one History row, footer, and the Watching minimum.
         used = 5 + max(2, self.overview.query_one("#footer").size.height)
-        used += max(12, len(screen.watching))
+        used += max(12, sum(section == "watching" for section, _ in self.rows))
         if screen.alerts:
             used += 1 + sum(len(self.alert_text(alert, screen, now).plain.splitlines())
                             for alert in screen.alerts)
@@ -528,7 +634,7 @@ class TextualApp(App):
         for section, row in self.rows:
             key = str(indices[section])
             indices[section] += 1
-            if section == "history" and row.state != "reviewing":
+            if isinstance(row, FoldRow) or (section == "history" and row.state != "reviewing"):
                 continue
             table = self.query_one(f"#{section}", DataTable)
             if section == "alerts":
@@ -552,16 +658,19 @@ class TextualApp(App):
         if current != value or current.style != value.style:
             table.update_cell(row, column, value)
 
-    def show_selection(self, *, focus=True):
+    def show_selection(self, *, focus=True, scroll=True):
         for section in self.SECTIONS:
-            table = self.query_one(f"#{section}", DataTable)
+            table = self.query_one(f"#{section}", OverviewTable)
             active = bool(self.selected and self.selected[0] == section)
             table.show_cursor = active
             if active:
                 index = sum(entry[0] == section for entry in self.rows[:self.cursor])
-                table.move_cursor(row=index)
+                if scroll:
+                    table.move_cursor(row=index)
+                else:
+                    table.place_cursor(index)
                 if focus:
-                    table.focus()
+                    table.focus(scroll_visible=scroll)
 
     def refresh_snapshot(self):
         if self._screen_trace is None:
@@ -635,9 +744,10 @@ class TextualApp(App):
 
     def update_footer(self, screen=None):
         screen = screen or self.snapshot
-        hints = ("↑↓ move · Tab section · n needs you · Enter detail/run/alert · o GitHub · r check now"
-                 + (f" · t retry · c copy fix · {self.screen_rate()}" if self.help_visible else ""))
-        last = screen.runtime.last_command.text if screen.runtime.last_command else ""
+        hints = ("↑↓ move · Tab section · n needs you · Enter detail/run/alert · o GitHub · r check now · f fold"
+                 + (f" · f folds or shows approvals older than {FOLD_AFTER_S // 3600} h · t retry · c copy fix"
+                    f" · {self.screen_rate()}" if self.help_visible else ""))
+        last = access_text(screen.runtime.last_command.text, self.ascii) if screen.runtime.last_command else ""
         message = symbols(" · ", self.ascii).join(v for v in (self.message, last) if v)
         key = (hints, message)
         if key != self._footer_key or self._render_failed:
@@ -657,6 +767,12 @@ class TextualApp(App):
                     self.cursor = i
                     self.show_selection()
                     return
+
+    def action_fold(self):
+        self.folded = not self.folded
+        self._last_snapshot = None
+        self.refresh_snapshot()
+        self.show_selection()
 
     def action_needs_you(self):
         for offset in range(1, len(self.rows) + 1):
@@ -678,7 +794,7 @@ class TextualApp(App):
             return None
         section, row = self.selected
         if section != "alerts":
-            return row
+            return None if isinstance(row, FoldRow) else row
         if row.level == "needs_you":
             return next((r for r in self.snapshot.watching if f"needs_you:{r.item.identity}" == row.key), None)
 
@@ -723,6 +839,9 @@ class TextualApp(App):
 
     def action_open_detail(self):
         if not self.selected:
+            return
+        if isinstance(self.selected[1], FoldRow):
+            self.action_fold()
             return
         row = self.selected_item()
         if row and row.item.kind != "pr":

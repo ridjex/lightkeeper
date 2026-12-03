@@ -11,7 +11,7 @@ from textual.widgets import Button, Checkbox, DataTable, Input, Select, Static
 
 from ..settings import ACTIONS, RepoSettings, SettingsError, load_settings, save_settings, settings_digest
 from .editing import nonempty_utf8
-from .rich_view import footer_text, header_lines, multiline as text, symbols
+from .rich_view import access_text, footer_text, header_lines, multiline as text, symbols
 
 SAVED = "saved; the Runner re-checks before each write"
 
@@ -153,7 +153,8 @@ class Repositories(Screen):
                     mode = "live" if (repo.enabled and repo.post == "live" and name not in rt.dry_repos
                                       and rt.mode == "live" and rt.live_lock_held) else "dry-run"
                     table.add_row(text("on" if repo.enabled else "off"), text(name), text(mode), text(repo.remarks),
-                                  allowed, text("on" if repo.deployments else "off"), text(checks.get(name, "unchecked")), key=name)
+                                  allowed, text("on" if repo.deployments else "off"), text(access_text(checks.get(name, "unchecked"), self.app.ascii)),
+                                  key=name)
                 names = list(self.settings.repos)
                 if selected in names:
                     table.move_cursor(row=names.index(selected))

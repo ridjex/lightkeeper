@@ -1,5 +1,4 @@
 import importlib.util
-import io
 import json
 from pathlib import Path
 import tempfile
@@ -136,17 +135,16 @@ class WithheldTests(unittest.TestCase):
 
     @unittest.skipUnless(importlib.util.find_spec("rich"), "Rich is optional")
     def test_rich_glyph_word_and_history(self):
-        from rich.console import Console
-        from lightkeeper.ui.rich_view import glyph, render, word
+        from lightkeeper.ui.rich_view import glyph, row_data, word
         self.append(reason="action disabled")
         screen = self.projection.screen(self.runtime, 0)
         for ascii, expected in ((False, "–"), (True, "-")):
             with self.subTest(ascii=ascii):
                 self.assertEqual(glyph("withheld", 0, ascii).plain, expected)
                 self.assertEqual(word(screen.watching[0]), "withheld:")
-                output = io.StringIO()
-                console = Console(file=output, width=200, height=30, force_terminal=False)
-                console.print(render(screen, 0, 200, 30, ascii))
-                text = output.getvalue()
-                self.assertIn("withheld: request_changes: action disabled", " ".join(text.split()))
-                self.assertIn(expected, text)
+                _, (watching,) = row_data(screen, screen.watching, 0, 200, ascii)
+                self.assertEqual(watching[1].plain, expected)
+                self.assertIn("withheld: action disabled", " ".join(cell.plain for cell in watching))
+                _, (history,) = row_data(screen, screen.history, 0, 200, ascii, True)
+                self.assertEqual(history[1].plain, expected)
+                self.assertIn("withheld: request_changes: action disabled", " ".join(cell.plain for cell in history))

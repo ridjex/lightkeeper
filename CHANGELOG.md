@@ -9,9 +9,16 @@ All notable changes to lightkeeper. The format follows [Keep a Changelog](https:
 - The backlog is closed: `docs/backlog.md` lists what was closed without a change and why each known limit is
   accepted. `docs/decisions.md` is newest first again and marks superseded entries; `docs/release.md` includes
   the changelog step.
+- Watching shows what needs you first, then the item being reviewed, then unfinished items, then approved ones;
+  the newest state change comes first in each group. Needs-you alerts follow the same order.
+- Approved pull requests whose state has not changed for 24 hours fold into one row at the bottom of Watching.
+  `f` (or `Enter` on that row) shows them; `f` folds them again.
 
 ### Fixed
 
+- The screen no longer jumps on a refresh: Watching and History keep their scroll position, and the cursor stays
+  on the same item, or moves to the nearest row when that item is gone.
+- A repository access check shows its separator in ASCII too when the screen is in ASCII mode.
 - `LIGHTKEEPER_ASCII=1` (and a non-UTF-8 terminal) shows only ASCII in the tool's own text: separators, key
   hints, repeat counts and the mark on a cut line. Text written by people or the model is shown unchanged.
 

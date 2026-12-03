@@ -32,6 +32,17 @@ def label(item: ItemRef, repos: tuple[str, ...]) -> str:
     return name + suffix + (f"/{item.environment or item.environment_id}" if item.kind == "deployment" else "")
 
 
+def settled_approval(row: ItemRow) -> bool:
+    """Approved for real: a dry run that would approve is still unfinished."""
+    return row.state == "approved" and not row.dry_run
+
+
+def watching_order(row: ItemRow) -> tuple:
+    """Needs the owner, being reviewed, unfinished, approved; the newest state change first in each group."""
+    group = 0 if row.needs_you else 1 if row.state == "reviewing" else 3 if settled_approval(row) else 2
+    return group, -row.since, row.item.identity
+
+
 class Projection:
     def __init__(self, history_limit: int = 200, log_path: str = "run.log"):
         self.log_path = log_path
@@ -197,7 +208,7 @@ class Projection:
                 row = replace(row, state="reviewing", why="model reviewing", dry_run=False)
             row = replace(row, repo_dry=row.item.repo in runtime.dry_repos)
             rows.append(row)
-        rows.sort(key=lambda r: (not bool(r.needs_you), r.state != "reviewing", r.since, r.item.identity))
+        rows.sort(key=watching_order)
         day = datetime.fromtimestamp(wall_now).date()
         def counts(dry):
             return tuple(sorted(Counter(action for revision, action in self._counts.get((day, dry), ())
