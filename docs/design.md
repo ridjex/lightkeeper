@@ -1,6 +1,16 @@
 # lightkeeper — design
 
-Status: 0.1.0. Legacy answer schema and v1 marker reader retained for journals written by earlier versions.
+Legacy answer schema and v1 marker reader retained for journals written by earlier versions.
+
+## What the tool is for
+
+- The tool gives one person's independent opinion. Other people's reviews, including those posted by
+  another person's lightkeeper, are context for the model, never a reason for the code to hold a review back.
+- Trust by default: the tool exists to speed merging up. The owner is bothered rarely; an alert appears when
+  a decision is needed and disappears when its cause is gone.
+- Simplicity beats completeness: an exotic case that would need a new mechanism is left as a known limit.
+- Code floors exist only for what the model must not decide: a bot author, a failed required check, an
+  incomplete file list, a denied file-tool call. Everything else is judgement under the owner's rules.
 
 ## 1. Idea
 

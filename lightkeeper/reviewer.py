@@ -195,10 +195,10 @@ def build_pr_prompt(pr: PullRequest, failed_logs: list[tuple[Check, str]] = (), 
     material = workspace if workspace is not None else Workspace()
     log_names = {check: f"logs/{number:02d}.log" for number, (check, _) in enumerate(failed_logs, 1)}
     any_required = bool(pr.declared_required_checks) or any(c.required for c in pr.checks)
-    checks = "\n".join(f"- {c.name}: {c.conclusion or c.status}"
+    checks = "\n".join(f"- {_one_line(c.name)}: {c.conclusion or c.status}"
                        + (" (required, not reported yet)" if not c.reported else
                           " (not required)" if any_required and not c.required else "")
-                       + (f" — {c.details_url}" if c.details_url else "")
+                       + (f" — {_one_line(c.details_url)}" if c.details_url else "")
                        + (f" — {log_names[c]}" if c in log_names else "")
                        for c in pr.checks) or "- (no checks ran on this head)"
     if pr.declared_required_checks == () and not any_required:
@@ -218,7 +218,7 @@ def build_pr_prompt(pr: PullRequest, failed_logs: list[tuple[Check, str]] = (), 
         lines = text.splitlines()
         prefix = f"(… {len(lines) - PR_LOG_TAIL_LINES} earlier lines omitted)\n" if len(lines) > PR_LOG_TAIL_LINES else ""
         tail = prefix + "\n".join(lines[-PR_LOG_TAIL_LINES:])
-        tails.append(f"### {check.name} ({check.conclusion}) — {check.details_url}\n{_fence(tail)}")
+        tails.append(f"### {_one_line(check.name)} ({check.conclusion}) — {_one_line(check.details_url)}\n{_fence(tail)}")
     if tails:
         sections.append(("Logs of failed checks (tail)", "logs/", "\n\n".join(tails)))
     material.changes(pr.files)
@@ -269,9 +269,9 @@ def build_deploy_prompt(run: WorkflowRun, environment: str, jobs: list[Job], log
         rows.append("\t".join(map(str, (job.job_id, escape(job.name), escape(job.status), escape(job.conclusion),
                     len(logs.get(job.job_id, "").encode("utf-8")), log_names.get(job.job_id, "")))))
     material.put("jobs.tsv", "\n".join(rows) + "\n")
-    job_lines = "\n".join(f"- {j.name} (job {j.job_id}): {j.conclusion or j.status}" for j in jobs) or "- (no jobs)"
+    job_lines = "\n".join(f"- {_one_line(j.name)} (job {j.job_id}): {j.conclusion or j.status}" for j in jobs) or "- (no jobs)"
     by_id = {j.job_id: j for j in jobs}
-    excerpts = "\n\n".join(f"### {by_id[i].name if i in by_id else '?'} (job {i})\n{_fence(excerpt_log(text))}"
+    excerpts = "\n\n".join(f"### {_one_line(by_id[i].name) if i in by_id else '?'} (job {i})\n{_fence(excerpt_log(text))}"
                             for i, text in logs.items()) or "(no completed job logs)"
     workflow = _fence(workflow_text) if workflow_text else "(not available at this revision)"
     material.put("workflow.yml", workflow_text or "(not available at this revision)")
@@ -298,7 +298,7 @@ def build_deploy_prompt(run: WorkflowRun, environment: str, jobs: list[Job], log
     sections.append(("Logs of completed jobs", "logs/" if logs else "jobs.tsv", excerpts))
     header = (f"# Request: deployment approval\nRepository: {run.repo} (default branch: {default_branch})\n"
               f"Workflow: {run.workflow_file} (run {run.run_id}, attempt {run.attempt}, event {run.event})\n"
-              f"Branch: {run.head_branch} @ {run.head_sha[:7]}\nEnvironment waiting for approval: {environment}")
+              f"Branch: {run.head_branch} @ {run.head_sha[:7]}\nEnvironment waiting for approval: {_one_line(environment)}")
     return material.prompt(header, sections, timeout_s)
 
 

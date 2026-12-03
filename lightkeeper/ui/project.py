@@ -14,6 +14,8 @@ ACTIONS = {"approve": "approved", "request_changes": "changes", "comment": "comm
 STATES = {"defer": "waiting", "satisfied": "approved", "nothing": "silent", "ignore": "yours",
           "owner_approve": "approved", "owner_error": "error", "owner_attempt": "unknown",
           "closed": "closed", "unknown": "unknown", "lost": "lost", "error": "error", "unclear": "error", "withheld": "withheld"}
+# Events, besides the would_* ones, that end the wait for checks on a head.
+CI_WAIT_ENDS = ("assessment", "applied", "nothing", "withheld", "unclear")
 
 
 def item_ref(kind, key, **fields) -> ItemRef:
@@ -71,12 +73,14 @@ class Projection:
         elif event != "lost" and (kind == "pr" or event == "seen" or previous is None):
             self._open.add(identity)
         if event == "notify":
-            message = rec.get("text") or rec.get("reason") or ""
+            message = (rec.get("text") or rec.get("reason") or "").removeprefix("[dry-run] ")
             for prefix in (f"{item.repo}#{item.number}: ", f"{item.repo.rsplit('/', 1)[-1]}#{item.number}: "):
                 message = message.removeprefix(prefix)       # the row already names the item
-            row = replace(row, needs_you=message, needs_you_since=at)
+            row = replace(row, needs_you=message, needs_you_since=at, needs_you_tag=rec.get("tag", ""))
         state = ACTIONS.get(rec.get("action", "approve")) if event == "applied" else STATES.get(event)
         dry = event.startswith("would_")
+        if row.needs_you_tag == "ci-wait" and (dry or event in CI_WAIT_ENDS):
+            row = replace(row, needs_you=None, needs_you_tag="")
         if dry:
             state = ACTIONS.get(event[6:])
         if state:
@@ -93,11 +97,12 @@ class Projection:
             if row.state == "changes" and not row.dry_run and event in ("nothing", "unclear"):
                 shown = "changes"                 # our block on this head still stands; "silent" would hide it
             since = row.since if (row.state, row.dry_run) == (shown, dry) else at
-            clear = event in ("satisfied", "owner_approve", "ignore", "closed", "lost") or (event == "applied" and state == "approved")
-            # A posted review of any kind answers "checks still running": the checks have finished.
-            clear = clear or (event == "applied" and (row.needs_you or "").startswith("checks still running after"))
+            clear = event in ("satisfied", "owner_approve", "closed", "lost") or (event == "applied" and state == "approved")
+            # The dismissal itself produces an `ignore`, which must not clear the alert about it.
+            clear = clear or (event == "ignore" and row.needs_you_tag != "dismissed")
             row = replace(row, state=shown, why=why, since=since, dry_run=dry,
-                          needs_you=None if clear else row.needs_you)
+                          needs_you=None if clear else row.needs_you,
+                          needs_you_tag="" if clear else row.needs_you_tag)
             meaningful = owner or (event not in ("defer", "satisfied") and not (event == "applied" and rec.get("source") == "observed"))
             if meaningful:
                 note = why if public or state != "approved" else rec.get("body") or rec.get("notify") or ""

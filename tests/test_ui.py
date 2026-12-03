@@ -160,11 +160,42 @@ class ProjectionTests(unittest.TestCase):
         self.feed('notify', text='inspect this')
         self.feed('seen', key=['example/widget', 1, 'new-head'])
         self.assertFalse(self.p.screen(self.runtime, NOW).alerts)
-        for text, left in (('checks still running after 3 h; open it and decide', 0), ('inspect this', 1)):
-            self.p = Projection()
-            self.feed('notify', text=text)
-            self.feed('applied', action='comment')                 # the checks finished; another alert stays
-            self.assertEqual(len(self.p.screen(self.runtime, NOW).alerts), left)
+
+    def test_checks_wait_alert_clears_on_every_event_that_ends_the_wait(self):
+        for event in ('assessment', 'applied', 'nothing', 'withheld', 'unclear',
+                      'would_approve', 'would_request_changes', 'would_comment'):
+            for tag, left in (('ci-wait', 0), ('', 1)):            # an alert with another cause stays
+                with self.subTest(event=event, tag=tag):
+                    self.p = Projection()
+                    self.feed('notify', text='any wording', tag=tag)
+                    self.feed(event, action='comment', reason='x')
+                    self.assertEqual(len(self.p.screen(self.runtime, NOW).alerts), left)
+        self.p = Projection()
+        self.feed('notify', text='any wording', tag='ci-wait')
+        self.feed('defer', reason='checks still running: unit')
+        self.assertTrue(self.p.screen(self.runtime, NOW).alerts)
+
+    def test_refused_approval_alert_stays_after_the_wait_ended(self):
+        self.feed('notify', text='checks still running after 3 h', tag='ci-wait')
+        self.feed('assessment', action='approve')
+        self.feed('nothing', reason='approve refused by the floor')
+        self.feed('notify', text='example/widget#1: the model wanted to approve despite x', tag='')
+        self.feed('assessment', action='approve')
+        self.assertEqual(self.row().needs_you, 'the model wanted to approve despite x')
+
+    def test_dry_run_alert_names_the_item_once(self):
+        self.feed('notify', text='[dry-run] example/widget#1: checks still running after 3 h', tag='ci-wait')
+        self.assertEqual(self.p.screen(self.runtime, NOW).alerts[0].text,
+                         'widget#1 needs you: checks still running after 3 h')
+
+    def test_dismissed_alert_survives_the_ignore_of_the_same_tick(self):
+        for event, left in (('ignore', 1), ('satisfied', 0), ('owner_approve', 0), ('closed', 0)):
+            with self.subTest(event=event):
+                self.p = Projection()
+                self.feed('notify', text='your automated review was dismissed', tag='dismissed')
+                self.feed('ignore', reason='automated review was dismissed on this head')
+                self.feed(event, reason='x')
+                self.assertEqual(len(self.p.screen(self.runtime, NOW).alerts), left)
 
     def test_since_repeats_rules_and_bounded_history(self):
         self.p = Projection(history_limit=2)
@@ -587,3 +618,22 @@ class RealJournalRegressions(unittest.TestCase):
     def test_closing_is_never_marked_new_rules(self):
         screen = self.feed(("seen", {}), ("nothing", {"reason": "x"}), ("closed", {"reason": "pull request is merged", "policy": "p2"}))
         self.assertFalse(screen.history[0].new_rules)
+
+
+class DocumentTests(unittest.TestCase):
+    def text(self, name):
+        return " ".join((Path(__file__).resolve().parents[1] / name).read_text(encoding="utf-8").split())
+
+    def test_documents_match_the_current_behaviour(self):
+        readme = self.text("README.md")
+        self.assertNotIn("a file whose patch GitHub omitted", readme)
+        self.assertNotIn("An empty file (identified by", readme)
+        self.assertIn("Three 403/404 answers in a row", readme)
+        self.assertIn("The screen writes configuration only through `save_settings` and the validated editors; "
+                      "only the Runner writes state.", self.text("AGENTS.md"))
+        design = self.text("docs/design.md")
+        self.assertNotIn("Status: 0.1.0", design)
+        self.assertIn("## What the tool is for", design)
+        backlog = self.text("docs/backlog.md")
+        for heading in ("## Soon", "## Later", "## Known limits (not planned)"):
+            self.assertIn(heading, backlog)

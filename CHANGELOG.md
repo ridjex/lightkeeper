@@ -4,6 +4,36 @@ All notable changes to lightkeeper. The format follows [Keep a Changelog](https:
 
 ## [Unreleased]
 
+## [0.2.6] — 2026-12-03
+
+### Changed
+
+- The rules template asks the model to say in `watch` when a hand-written file could not be read, and not to
+  hold an approval for a point someone else already raised unless it can see the defect itself. An existing
+  `rules.md` is not rewritten.
+
+### Fixed
+
+- A repository written in settings with different letter case than on GitHub is no longer skipped silently,
+  for pull requests and for deployment gates.
+- A failed read just before posting (a GitHub blip, a `gh` account switch) no longer settles the item as an
+  error for good: it is retried, reusing the model's answer. Only a rejected post settles as an error.
+- Quarantine really needs three "no access" answers in a row: another error in between, or a successful
+  repository check from the screen, resets the count.
+- A rules change made while a write was still unconfirmed re-opens that head once the write is found.
+- macOS notification text no longer travels as a command-line argument; a line starting with `-` broke it.
+- Check, job and environment names cannot start a section in the model's prompt.
+- While the model is paused, deployment logs are no longer downloaded on every check.
+- A checks run that gets stuck again after any outcome raises its alert again.
+- The "checks still running after 3 h" alert clears as soon as the wait ends, whatever the outcome and also
+  in dry-run; a dry-run alert no longer names its pull request twice.
+- The "your automated review was dismissed" alert stays until you approve the pull request, it closes or a new head arrives.
+- The PR detail footer shows only the results of commands you issued from that view; before, it could show
+  another pull request's "approved by you".
+- The hints offer `A` (approve as owner) only where the approval would be accepted.
+- README, AGENTS and the design notes match 0.2.5: a file without a patch is not an approval floor, and
+  quarantine follows three "no access" answers in a row.
+
 ## [0.2.5] — 2026-11-25
 
 ### Changed

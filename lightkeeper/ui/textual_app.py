@@ -23,7 +23,7 @@ from .idle import Look
 from .idle_widget import IdlePanel
 from .project import label
 from .platform import clipboard as system_clipboard, open_folder
-from .detail import ConfirmOwnerApprove, PRDetail
+from .detail import ConfirmOwnerApprove, PRDetail, offers_owner_approve
 from .agent import AgentPanel
 from .screen_trace import ScreenTrace
 from .editor import Editor
@@ -465,7 +465,8 @@ class TextualApp(App):
         row = next((r for r in screen.watching if f"needs_you:{r.item.identity}" == alert.key), None)
         if row is not None and row.item.kind != "pr":
             return "Enter opens its run · o opens GitHub"
-        return "Enter opens it · A approves as owner in detail · o opens GitHub"
+        approve = "A approves as owner in detail · " if row and offers_owner_approve(screen, row.item) else ""
+        return f"Enter opens it · {approve}o opens GitHub"
 
     def alert_text(self, alert, screen, now):
         message = alert.text

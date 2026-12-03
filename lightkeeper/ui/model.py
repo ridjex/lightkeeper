@@ -92,6 +92,7 @@ class ItemRow:
     ci: CICounts | None = None
     is_draft: bool = False
     failed_checks: tuple[str, ...] = ()
+    needs_you_tag: str = ""      # the notify record's tag; says which events end the alert's cause
 
 
 @dataclass(frozen=True)

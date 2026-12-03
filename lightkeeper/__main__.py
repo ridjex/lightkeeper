@@ -164,12 +164,16 @@ def macos_notify(title: str, text: str) -> None:
     """One macOS notification; a failure is logged and never stops the loop (the journal has the text)."""
     if sys.platform != "darwin":
         return
-    # Text travels as an argument, never inside the script: AppleScript does not decode \uXXXX escapes.
-    script = ["-e", "on run argv", "-e", "display notification (item 1 of argv) with title (item 2 of argv)",
-              "-e", "end run"]
+    # The script is fixed and the text travels in the child's environment, never as an argument. Foundation
+    # reads it because AppleScript's own `system attribute` does not decode UTF-8.
+    script = ['use framework "Foundation"', "use scripting additions",
+              "set env to current application's NSProcessInfo's processInfo()'s environment()",
+              'display notification ((env\'s objectForKey:"LIGHTKEEPER_NOTIFY_TEXT") as text) '
+              'with title ((env\'s objectForKey:"LIGHTKEEPER_NOTIFY_TITLE") as text)']
+    env = {**os.environ, "LIGHTKEEPER_NOTIFY_TITLE": title, "LIGHTKEEPER_NOTIFY_TEXT": text[:240]}
     try:
-        proc = subprocess.run(["osascript", *script, text[:240], title], capture_output=True, text=True, encoding="utf-8",
-                              timeout=10, check=False, stdin=subprocess.DEVNULL)
+        proc = subprocess.run(["osascript", *(part for line in script for part in ("-e", line))], capture_output=True, text=True, encoding="utf-8",
+                              timeout=10, check=False, stdin=subprocess.DEVNULL, env=env)
         if proc.returncode != 0:
             log(f"notification failed (exit {proc.returncode}): {proc.stderr.strip()[:200]}")
     except (OSError, subprocess.SubprocessError) as exc:
@@ -280,6 +284,7 @@ class Runner:
                     self.observe("alert_attempt", key=f"quarantined:{repo}", text=text)
                     if text.startswith("access ok"):
                         self.quarantined = {item for item in self.quarantined if item[1] != repo}
+                        self._no_access = {item: strikes for item, strikes in self._no_access.items() if item[1] != repo}
                         self._quarantine_conditions()
                     else:
                         outcome = "failed"
@@ -635,6 +640,7 @@ class Runner:
                 self._reviewing_key = None
 
     def _process_pr(self, repo: str, number: int) -> str:
+        repo = self._repo_name(repo)
         if not self._in_scope(repo):
             return "skip"
         pr = self.gh.pull_request(repo, number)
@@ -750,14 +756,11 @@ class Runner:
             return "nothing"
         if boundary := self._boundary(pr.repo, action):
             return self._discard("pr", key, decision, boundary, pr.fingerprint)
-        try:
-            result = self._write_pr(pr, decision)
-        except GhError as exc:
-            if not exc.definite or exc.rate_limited:
-                raise                                         # a read failed or GitHub throttled us: retry next tick
-            self._journal("pr", key, "error", action=action, reason=str(exc)[:300], source=decision.source,
+        result = self._write_pr(pr, decision)
+        if "error" in result:
+            self._journal("pr", key, "error", action=action, reason=result["error"][:300], source=decision.source,
                           fingerprint=pr.fingerprint)
-            notify("error", f"{pr.repo}#{pr.number}: could not post {action}: {str(exc)[:120]}")
+            notify("error", f"{pr.repo}#{pr.number}: could not post {action}: {result['error'][:120]}")
             return "error"
         rendered = result.get("rendered", {})
         if "defer" in result or "withheld" in result:
@@ -802,7 +805,11 @@ class Runner:
         action = decision.outcome
         dry = self.mode(pr.repo) != "live"
         if not dry:
-            fresh = self.gh.pull_request(pr.repo, pr.number)
+            try:
+                fresh = self.gh.pull_request(pr.repo, pr.number)
+            except (GhError, GhTimeout) as exc:
+                self._defer("pr", (pr.repo, pr.number, pr.head_sha), f"could not check before posting: {exc}"[:300])
+                raise                                         # Keep the assessment; let the item guard count failed reads.
             self._publish_pr_status(PRStatus.from_pr(fresh))
             if fresh.head_sha != pr.head_sha:
                 return {"defer": "head moved during assessment"}
@@ -841,7 +848,9 @@ class Runner:
             raise
         except Exception as exc:
             if isinstance(exc, GhError) and exc.definite:
-                raise
+                if exc.rate_limited:
+                    raise
+                return {"error": str(exc)}
             return {"unknown": str(exc), "rendered": fields}  # GitHub may have accepted it
         if review_id is None:
             return {"unknown": "missing review id after write", "rendered": fields}
@@ -863,6 +872,7 @@ class Runner:
 
     # ---------- deployments (approve | ignore)
     def process_run(self, repo: str, run_id: int) -> str:
+        repo = self._repo_name(repo)
         if not self._deployments(repo):
             return "skip"
         pending = [p for p in self.gh.pending_deployments(repo, run_id) if p.can_approve]
@@ -906,6 +916,8 @@ class Runner:
         stored = self._stored_decision(key, fingerprint)
         if stored:
             return self._settle_deploy(key, stored, lambda: self._write_gate(run, stored), fingerprint)
+        if reason := self._model_pause_reason():
+            return self._settle_deploy(key, Decision("defer", reason, "ai", data=data), None, fingerprint)
         run = self._with_comparison(run, files=True)
         logs = {j.job_id: self._job_log(run.repo, j.job_id) for j in jobs if j.status == "completed"}
         branch = self._branch(run.repo)
@@ -988,10 +1000,14 @@ class Runner:
         env_id = decision.data["environment_id"]
         key = (run.repo, run.run_id, run.attempt, env_id)
         if not dry:
-            current = self.gh.run_by_id(run.repo, run.run_id)
-            if current.attempt != run.attempt or current.head_sha != run.head_sha:
-                return {"defer": "run was re-run or changed during assessment"}
-            pending = self.gh.pending_deployments(run.repo, run.run_id)
+            try:
+                current = self.gh.run_by_id(run.repo, run.run_id)
+                if current.attempt != run.attempt or current.head_sha != run.head_sha:
+                    return {"defer": "run was re-run or changed during assessment"}
+                pending = self.gh.pending_deployments(run.repo, run.run_id)
+            except (GhError, GhTimeout) as exc:
+                self._defer("deployment", key, f"could not check before posting: {exc}"[:300])
+                raise
             env = next((p for p in pending if p.env_id == decision.data["environment_id"] and p.can_approve), None)
             if env is None:
                 return {"defer": "environment no longer pending or approvable"}
@@ -1016,7 +1032,9 @@ class Runner:
             raise
         except Exception as exc:
             if isinstance(exc, GhError) and exc.definite:
-                raise
+                if exc.rate_limited:
+                    raise
+                return {"error": str(exc)}
             return {"unknown": str(exc), "rendered": fields}
         if result is None:
             return {"unknown": "missing deployment response after write", "rendered": fields}
@@ -1047,13 +1065,10 @@ class Runner:
             return "ignore"
         if boundary := self._boundary(key[0], "approve", deployment=True):
             return self._discard(kind, key, decision, boundary, fingerprint)
-        try:
-            result = write()
-        except GhError as exc:
-            if not exc.definite or exc.rate_limited:
-                raise
-            self._journal(kind, key, "error", reason=str(exc)[:300], source=decision.source, fingerprint=fingerprint)
-            self._notify(kind, key, f"deployment {key_str(key)}: could not approve: {str(exc)[:120]}")
+        result = write()
+        if "error" in result:
+            self._journal(kind, key, "error", reason=result["error"][:300], source=decision.source, fingerprint=fingerprint)
+            self._notify(kind, key, f"deployment {key_str(key)}: could not approve: {result['error'][:120]}")
             return "error"
         rendered = result.get("rendered", {})
         if "defer" in result or "withheld" in result:
@@ -1153,6 +1168,7 @@ class Runner:
                 continue
             if ok and kind == "pr" and rec.get("action", "approve") != "approve":
                 self._journal(kind, key, "applied", action=rec["action"], fingerprint=rec.get("fingerprint"),
+                              mode=rec["mode"], policy=rec["policy"], components={},
                               reason="write found on GitHub after an unknown outcome", source="observed")
                 resolved += 1
             elif ok:
@@ -1174,18 +1190,19 @@ class Runner:
         remaining items still get processed this tick. Returns the outcome ("error" on failure)."""
         if item in self.quarantined:
             return "skip"
+        strikes = self._no_access.pop(item, 0)
         kind, repo, number = item
         label = f"{repo} {kind} {number}"
         try:
             outcome = fn()
         except GhError as exc:
             if exc.no_access:
-                strikes = self._no_access[item] = self._no_access.get(item, 0) + 1
+                strikes += 1
                 if strikes < QUARANTINE_AFTER:
+                    self._no_access[item] = strikes
                     log(f"{label}: no access ({exc}); will retry next tick ({strikes} of {QUARANTINE_AFTER})")
                     count("error")
                     return "error"
-                self._no_access.pop(item, None)
                 self.quarantined.add(item)
                 log(f"{label}: no access ({exc}); quarantined for this session")
                 self._quarantine_conditions()
@@ -1203,10 +1220,15 @@ class Runner:
             log(f"{label}: unexpected {type(exc).__name__}, will retry next tick ({str(exc)[:200]})")
             count("error")
             return "error"
-        self._no_access.pop(item, None)
         if outcome != "skip":
             count(outcome)
         return outcome
+
+    def _repo_name(self, repo: str) -> str:
+        """Use configured spelling for GitHub names, preferring an exact match."""
+        if repo in self.settings.repos:
+            return repo
+        return next((name for name in self.settings.repos if name.casefold() == repo.casefold()), repo)
 
     def _in_scope(self, repo: str) -> bool:
         return repo in self.settings.repos and self.settings.repo(repo).enabled
@@ -1411,9 +1433,9 @@ class Runner:
             log(f"search: error, watched pull requests still run ({exc})")
             count("error")
             found = []
-        self._searched = frozenset(found)
-        todo_prs = sorted(set(found) | set(self.journal.watched_prs()))
-        todo_prs = [(repo, number) for repo, number in todo_prs if self._in_scope(repo)]
+        self._searched = frozenset((self._repo_name(repo), number) for repo, number in found)  # GitHub's spelling ends here
+        todo_prs = sorted((repo, number) for repo, number in self._searched | set(self.journal.watched_prs())
+                          if self._in_scope(repo))
         for index, (repo, number) in enumerate(todo_prs, 1):
             self.drain_commands()
             if self.cancelled:
@@ -1435,6 +1457,7 @@ class Runner:
         fresh: dict[str, str] = {}
         direct: dict[str, set[int]] = {}
         for repo, run_id, updated_at in requests:
+            repo = self._repo_name(repo)
             if self._deployments(repo) and updated_at > self.seen_requests.get(repo, ""):
                 fresh[repo] = max(fresh.get(repo, ""), updated_at)
                 if run_id is not None:

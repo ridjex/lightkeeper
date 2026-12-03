@@ -24,8 +24,9 @@ These are the rules that are easy to break without noticing.
 - **Secrets and raw text never travel as command-line arguments.** Prompts go through stdin; the model runs
   in a private workspace holding only request material, with a scrubbed environment.
 - **Every boundary is UTF-8** regardless of locale: subprocess pipes, persisted files, log streams.
-- **Configuration and state directories are private** (0700/0600) and are never written by the screen; the
-  Runner owns writes and holds the locks. Settings saves patch one table atomically.
+- **Configuration and state directories are private** (0700/0600). The screen writes configuration only through
+  `save_settings` and the validated editors; only the Runner writes state. The Runner holds the locks.
+  Settings saves patch one table atomically.
 
 ## Style
 

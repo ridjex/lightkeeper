@@ -165,10 +165,9 @@ the model sees it marked in the file list and judges the change from the rest.
   no shell, network or GitHub token. It only proposes. The script posts after re-fetching the pull request
   and finding the same head, description, checks, files and teammates' reviews it assessed. Approvals are bound to that commit
   (`commit_id`). One review per head and action: a crash after posting never posts twice.
-- An `approve` cannot cross the code's floors: a bot author, a failed check GitHub requires, a file whose patch GitHub
-  omitted, an incomplete file list, or a denied file-tool call. Denied calls also block deployment approvals.
+- An `approve` cannot cross the code's floors: a bot author, a failed check GitHub requires, an incomplete
+  file list, or a denied file-tool call. Denied calls also block deployment approvals.
   Incomplete lists still reach the model. A patch the model chose not to open is its judgement, not a floor.
-  An empty file (identified by its empty Git blob) counts as visible, including when removed.
 - One decision per pull request head (or per run attempt). A push, a check rerun, an edited description
   or edited rules re-open it; your own review, approval or a closed pull request end it.
 - A dismissed automated review on the current head is a veto: one notification, no re-approval, even
@@ -181,8 +180,8 @@ the model sees it marked in the file list and judges the change from the rest.
   same inputs are not written again. Deployment approvals stay `unknown` until a human decides.
 - Everything outside `repos` is ignored, including unknown writes awaiting reconciliation. Your own
   pull requests are ignored.
-- A 403/404 while fetching an item, without throttling, quarantines only that PR or run for the session;
-  other items in the repository continue. HTTP 429 and rate-limit/secondary-limit 403 errors are retried.
+- Three 403/404 answers in a row while fetching an item, without throttling, quarantine only that PR or run
+  for the session; other items in the repository continue. HTTP 429 and rate-limit/secondary-limit 403 errors are retried.
 - A model answer outside the contract is "unclear": nothing is posted, you are notified, the session is
   kept, and the same input is not retried.
 - `dry-run` mode does everything except the final write, and prefixes notifications with `[dry-run]`.
@@ -390,7 +389,8 @@ text do not request updates. `LIGHTKEEPER_BENCH=1 make test` includes the raster
 Items needing you appear first in Alerts as bold amber `◆` lines, with a reverse-video `◆ N needs you`
 header badge and a `needs you` Watching state. The nighttime lighthouse beam turns amber too.
 Press `Enter` on the alert to open PR detail, then `o` to inspect it on GitHub and `A` to approve as owner
-if it is fine (with confirmation); `o` also works directly on the alert. ASCII uses `#`, and the badge
+if it is fine (with confirmation; offered only where the repository is live and may approve); `o` also works
+directly on the alert. ASCII uses `#`, and the badge
 keeps its reverse-video emphasis with `NO_COLOR`.
 
 Code-raised conditions (such as refused approvals, unclear answers and write failures) always create

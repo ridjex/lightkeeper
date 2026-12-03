@@ -9,6 +9,7 @@ from lightkeeper.reviewer import (DEPLOY_FRAME, LOG_MAX_BYTES, PR_FRAME, ClaudeR
                                         ReviewerError, UnclearAnswer, build_deploy_prompt, build_pr_prompt,
                                         excerpt_log, parse_deploy_answer, parse_envelope, parse_pr_answer,
                                         system_prompt)
+from lightkeeper.workspace import escape
 from tests.helpers import APPLY_JOB, HEAD, PLAN_JOB, PLAN_LOG_OK, RULES, make_file, make_pr, make_run
 
 ANSWER_V2 = {"action": "approve", "why": "Approved: only docs changed.", "watch": "", "summary": "", "findings": [], "reason": "docs only"}
@@ -261,7 +262,7 @@ class ClaudeReviewerTests(unittest.TestCase):
             session, = root.iterdir()
             self.assertEqual(session.parent, root)
             self.assertRegex(session.name, r'^\d{8}T\d{6}Z_org__repo_100_1234567_[A-Za-z0-9_-]{1,48}$')
-            self.assertIn(environment, (session / 'prompt.md').read_text())
+            self.assertIn(escape(environment), (session / 'prompt.md').read_text())
             for fields in ({'repo': '../outside'}, {'repo': 'org/..'}, {'number': '../7'},
                            {'head_sha': '../escape'}, {'repo': 'org/repo/../../../outside'}):
                 with self.subTest(fields=fields), self.assertRaises(ValueError):

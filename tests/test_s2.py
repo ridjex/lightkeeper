@@ -18,7 +18,7 @@ if HAS_UI:
     from tests.test_textual import contents
 
 from lightkeeper import __main__ as cli
-from lightkeeper.commands import Command, CommandInbox
+from lightkeeper.commands import Command, CommandInbox, CommandResult
 from lightkeeper.engines.base import Identity
 from lightkeeper.github import GhError, PRStatus
 from lightkeeper.journal import Journal, key_str
@@ -336,6 +336,44 @@ class DetailPilots(IsolatedAsyncioTestCase):
             await pilot.press('escape', 'n', 'enter')
             self.assertIn('Retry transient failures', contents(app))
             self.assertIn('Timeline', contents(app))
+
+    async def test_footer_shows_only_results_of_commands_from_this_view(self):
+        snapshot = fixture_screen()
+        other = CommandResult('other', 'done', 'approved by you')
+        app = self.app(replace(snapshot, runtime=replace(snapshot.runtime, last_command=other,
+                                                         command_results=(other,))))
+        async with app.run_test(size=(140, 40)) as pilot:
+            await pilot.press('n', 'enter')
+            self.assertIsInstance(app.screen, PRDetail)
+            self.assertNotIn('approved by you', app.screen.query_one('#detail-footer').content.plain)
+            await pilot.press('R')
+            self.assertIsInstance(app.screen, ConfirmReopen)
+            await pilot.press('enter')
+            mine = CommandResult(app.worker.runner.commands.queue[0].id, 'done', 're-review queued')
+            app.observer.snapshot = replace(snapshot, runtime=replace(
+                snapshot.runtime, last_command=other, command_results=(mine, other)))
+            app.refresh_snapshot()
+            footer = app.screen.query_one('#detail-footer').content.plain
+            self.assertIn('re-review queued', footer)
+            self.assertNotIn('approved by you', footer)
+
+    async def test_owner_approval_is_offered_only_where_it_would_be_accepted(self):
+        snapshot = fixture_screen()
+        live = replace(snapshot.runtime, live_lock_held=True, approve_repos=('example/widget',))
+        for runtime, offered in ((live, True), (replace(live, mode='dry-run'), False),
+                                 (replace(live, dry_repos=('example/widget',)), False),
+                                 (replace(live, approve_repos=()), False),
+                                 (replace(live, live_lock_held=False), False)):
+            with self.subTest(runtime=runtime):
+                screen = replace(snapshot, runtime=runtime)
+                app = self.app(screen)
+                async with app.run_test(size=(140, 40)) as pilot:
+                    alert = app.selected[1]
+                    self.assertEqual('A approves as owner' in app.alert_text(alert, screen, 100).plain, offered)
+                    self.assertIn('o opens GitHub', app.alert_text(alert, screen, 100).plain)
+                    await pilot.press('enter')
+                    self.assertEqual('A approves as owner' in contents(app), offered)
+                    self.assertEqual('A owner approve' in contents(app), offered)
 
     async def test_session_worker_reads_missing_files_and_confines_open(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -88,6 +88,23 @@ def fetched_description(prompt):
     return None
 
 
+def owner_refusal(snapshot, item):
+    """Why an owner approval would be refused, as far as the snapshot knows; empty when it may be tried."""
+    runtime = snapshot.runtime
+    return ("dry-run mode" if runtime.mode != "live" or item.repo in runtime.dry_repos or not runtime.live_lock_held else
+            "wrong gh login" if runtime.gh_confirmed and runtime.gh_login != runtime.login else
+            "repository disabled" if item.repo not in runtime.repos else
+            "approve disabled" if item.repo not in runtime.approve_repos else
+            "unknown write" if any((i.repo, i.number, i.head) == (item.repo, item.number, item.head)
+                                   for i in snapshot.unknown_items) else "")
+
+
+def offers_owner_approve(snapshot, item):
+    """A closed pull request or an older head is not watched, so its approval would be refused too."""
+    watched = any((r.item.identity, r.item.head) == (item.identity, item.head) for r in snapshot.watching)
+    return watched and not owner_refusal(snapshot, item)
+
+
 class ConfirmReopen(ModalScreen):
     DEFAULT_CSS = """
     ConfirmReopen { align: center middle; }
@@ -212,7 +229,7 @@ class PRDetail(Screen):
         self.pane_visible = False
         self._loaded_session = None
         self._load_generation = 0
-        self.pending_approval = None
+        self.pending_approval = self.pending_reopen = None  # ids of commands issued from this view
         self._description_session = None
         self._description_generation = 0
 
@@ -266,7 +283,8 @@ class PRDetail(Screen):
         summary = detail.latest_summary if detail else next((e.summary for e in reversed(events) if e.summary), "")
         needs_you = getattr(row, "needs_you", None)
         if needs_you:
-            next_step = "o opens GitHub · A approves as owner if it is fine"
+            next_step = "o opens GitHub" + (" · A approves as owner if it is fine"
+                                            if offers_owner_approve(snapshot, item) else "")
         elif row.state in ("closed", "merged", "approved") and not row.dry_run:
             next_step = "final"
         elif row.state == "yours":
@@ -368,14 +386,16 @@ class PRDetail(Screen):
         bodies = [text(body)] if body and outcome in ("Posted", "Dry-run", "Outcome unknown") else []
         self.query_one("#detail-body", Static).update(section("Posted", posted, *bodies))
         self.query_one("#detail-timeline", Static).update(section("Timeline", timeline_table(events, self.app.ascii)))
-        result = runtime.last_command.text if runtime.last_command else ""
-        if self.pending_approval:
-            done = next((r for r in runtime.command_results if r.id == self.pending_approval), None)
-            self.message = done.text if done else self.app.queued_text(snapshot) or "queued"
-            if done:
-                self.pending_approval = None
+        for pending in ("pending_reopen", "pending_approval"):
+            command = getattr(self, pending)
+            if command:
+                done = next((r for r in runtime.command_results if r.id == command), None)
+                self.message = done.text if done else self.app.queued_text(snapshot) or "queued"
+                if done:
+                    setattr(self, pending, None)
+        approve = " · A owner approve" if offers_owner_approve(snapshot, item) else ""
         self.query_one("#detail-footer", Static).update(footer_text(
-            1, "o GitHub · s session · p prompt/raw · R re-review · A owner approve · Esc back", self.message or result))
+            1, f"o GitHub · s session · p prompt/raw · R re-review{approve} · Esc back", self.message))
         if self.session() != self._description_session:
             self.load_description()
         if self.pane_visible and self.session() != self._loaded_session:
@@ -485,7 +505,10 @@ class PRDetail(Screen):
             return
         # Capture the revision now; updates under the modal cannot change the confirmed target.
         item, key = self.row.item, self.key
-        self.app.push_screen(ConfirmReopen(item, lambda: self.app.send_command("reopen", key, item.head)))
+        def confirm():
+            # An "already queued" answer has no id of its own: keep following the first command.
+            self.pending_reopen = self.app.send_command("reopen", key, item.head) or self.pending_reopen
+        self.app.push_screen(ConfirmReopen(item, confirm))
 
     def action_owner_approve(self):
         if self.pending_approval:
@@ -493,11 +516,7 @@ class PRDetail(Screen):
             return
         snapshot = self.app.snapshot
         runtime, item = snapshot.runtime, self.row.item
-        reason = ("dry-run mode" if runtime.mode != "live" or item.repo in runtime.dry_repos or not runtime.live_lock_held else
-                  "repository disabled" if item.repo not in runtime.repos else
-                  "approve disabled" if item.repo not in runtime.approve_repos else
-                  "unknown write" if any((i.repo, i.number, i.head) == self.key for i in snapshot.unknown_items) else "")
-        if reason:
+        if reason := owner_refusal(snapshot, item):
             self.message = f"refused: {reason}"
             self.refresh_detail()
             return
