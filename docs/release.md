@@ -1,9 +1,11 @@
 # Making a release
 
-A release is a version bump, a tag, and a Homebrew formula update. Users then run `brew upgrade lightkeeper`
-or `pipx upgrade lightkeeper`.
+A release is a version bump, a changelog section, a tag, and a Homebrew formula update. Users then run
+`brew upgrade lightkeeper` or `pipx upgrade lightkeeper`.
 
 1. Bump `__version__` in `lightkeeper/__init__.py` (pipx and pip only reinstall when the version changes).
+   In `CHANGELOG.md`, rename `[Unreleased]` to `[X.Y.Z] — YYYY-MM-DD`, check that it covers every change a user
+   can notice, and put an empty `[Unreleased]` section above it.
    Run `make test`. Commit as `release X.Y.Z`.
 2. Tag and push: `git tag vX.Y.Z && git push origin main vX.Y.Z`. Create the GitHub release from the tag
    (`gh release create vX.Y.Z --generate-notes`).

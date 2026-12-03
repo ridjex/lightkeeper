@@ -29,7 +29,8 @@ from .screen_trace import ScreenTrace
 from .editor import Editor
 from .repos import Repositories, RepoForm, read_settings, error_text
 from .menu import Menu, ScreenForm
-from .rich_view import age, countdown, glyph, header_group, header_parts, footer_text, idle_panel, multiline, print_summary, row_data, text
+from .rich_view import (age, countdown, fit, footer_text, glyph, header_group, header_parts, idle_panel, multiline,
+                        print_summary, row_data, symbols, text)
 
 
 class OverviewTable(DataTable, inherit_bindings=False):
@@ -269,7 +270,7 @@ class TextualApp(App):
         if self._idle_skipped:
             result += f" ({self._idle_skipped} frame{'s' if self._idle_skipped != 1 else ''} skipped)"
         if self._idle_blurred:
-            result += " · unfocused"
+            result += symbols(" · unfocused", self.ascii)
         return result
 
     def write_screen_trace(self):
@@ -384,7 +385,7 @@ class TextualApp(App):
                 widths = [max(1, width - 3)]
                 cells = [[text("no reviews yet today", "dim")]]
             elif section == "alerts":
-                widths, cells = [max(1, width - 3)], [[self.alert_text(row, screen, now)] for row in group]
+                widths, cells = [max(1, width - 3)], [[self.alert_text(row, screen, now, width)] for row in group]
             else:
                 widths, cells = row_data(screen, group, now, width, self.ascii, section == "history")
                 # DataTable needs concrete widths; why takes the remaining space, as in Rich.
@@ -395,7 +396,7 @@ class TextualApp(App):
             for row_index, row_cells in enumerate(cells):
                 for index, (cell, cell_width) in enumerate(zip(row_cells, widths)):
                     if section != "alerts":
-                        cell.truncate(cell_width, overflow="ellipsis")
+                        fit(cell, cell_width, self.ascii)
                     if group and section != "alerts" and ((section == "history" and index == 0)
                                                 or (section == "watching" and index == len(widths) - 1)):
                         cell.pad_left(max(0, cell_width - cell.cell_len))
@@ -464,20 +465,20 @@ class TextualApp(App):
         """What the keys do for this item: a gate has a run page but no PR detail and no owner approval."""
         row = next((r for r in screen.watching if f"needs_you:{r.item.identity}" == alert.key), None)
         if row is not None and row.item.kind != "pr":
-            return "Enter opens its run · o opens GitHub"
+            return symbols("Enter opens its run · o opens GitHub", self.ascii)
         approve = "A approves as owner in detail · " if row and offers_owner_approve(screen, row.item) else ""
-        return f"Enter opens it · {approve}o opens GitHub"
+        return symbols(f"Enter opens it · {approve}o opens GitHub", self.ascii)
 
-    def alert_text(self, alert, screen, now):
-        message = alert.text
+    def alert_text(self, alert, screen, now, width=None):
+        message, dot = alert.text, symbols(" · ", self.ascii)
         if alert.level == "needs_you":
-            message += " · " + self.needs_you_hint(alert, screen)
+            message += dot + self.needs_you_hint(alert, screen)
         if alert.key == "reviewer_paused" and screen.runtime.reviewer_paused_until:
             message += f"; resumes in {countdown(screen.runtime.reviewer_paused_until - now)}"
         if alert.key in self.expanded_alerts:
             action = self.alert_command(alert)
             attempt = next(((at, result) for key, at, result in screen.runtime.alert_attempts if key == alert.key), None)
-            last = f"{age(now - attempt[0])} ago · {attempt[1]}" if attempt else "not attempted"
+            last = f"{age(now - attempt[0])} ago{dot}{attempt[1]}" if attempt else "not attempted"
             since = now - alert.since
             scope, hint = alert.scope, action[2] if action else "none"
             if alert.level == "needs_you":
@@ -485,18 +486,21 @@ class TextualApp(App):
                 if screen.mono_at is not None:
                     since += max(0, now - screen.mono_at)
                 scope, hint = alert.repo, self.needs_you_hint(alert, screen)
-            message += (f"\n  cause: {alert.text}\n  scope: {scope} · since {age(since)} ago"
+            message += (f"\n  cause: {alert.text}\n  scope: {scope}{dot}since {age(since)} ago"
                         f"\n  last attempt and result: {last}\n  action: {hint}")
             fix = self.fix_command(alert)
             if fix:
-                message += f" · c copy: {fix}"
+                message += f"{dot}c copy: {fix}"
             if alert.key == "unknown_write":
                 affected = ", ".join(f"{i.repo}#{i.number} @{i.head[:7]}" for i in screen.unknown_items)
-                message += f"\n  affected: {affected or 'none'} · reconciled automatically when GitHub confirms; otherwise left to you"
-        render = multiline if alert.key in self.expanded_alerts else text
-        mark = ("#" if self.ascii else "◆") if alert.level == "needs_you" else ("^" if self.ascii else "▲")
+                message += f"\n  affected: {affected or 'none'}{dot}reconciled automatically when GitHub confirms; otherwise left to you"
+        mark = symbols("◆" if alert.level == "needs_you" else "▲", self.ascii)
         style = "bold yellow" if alert.level == "needs_you" else "red" if alert.level == "error" else "yellow"
-        return render(f" {mark} {message}", style)
+        if alert.key in self.expanded_alerts:
+            return multiline(f" {mark} {message}", style)
+        line = text(f" {mark} {message}", style)
+        # The table cuts a long row by itself, but marks the cut with a non-ASCII ellipsis.
+        return fit(line, max(1, width - 3), True) if self.ascii and width is not None else line
 
     @staticmethod
     def alert_command(alert):
@@ -518,7 +522,8 @@ class TextualApp(App):
 
     def refresh_timed_cells(self, screen, now):
         since_snapshot = max(0, now - screen.mono_at) if screen.mono_at is not None else 0
-        self.refresh_idle(screen, now, self.size.width - self.overview.scrollbar_size_vertical)
+        width = self.size.width - self.overview.scrollbar_size_vertical
+        self.refresh_idle(screen, now, width)
         indices = dict.fromkeys(self.SECTIONS, 0)
         for section, row in self.rows:
             key = str(indices[section])
@@ -527,7 +532,7 @@ class TextualApp(App):
                 continue
             table = self.query_one(f"#{section}", DataTable)
             if section == "alerts":
-                self.update_cell(table, key, "0", self.alert_text(row, screen, now))
+                self.update_cell(table, key, "0", self.alert_text(row, screen, now, width))
                 continue
             if row.state == "reviewing":
                 self.update_cell(table, key, "1", glyph(row.state, now, self.ascii))
@@ -536,7 +541,7 @@ class TextualApp(App):
                            screen.wall_now - row.since + since_snapshot)
                 column = table.ordered_columns[-1]
                 cell = text(age(seconds), "dim")
-                cell.truncate(column.width, overflow="ellipsis")
+                fit(cell, column.width, self.ascii)
                 cell.pad_left(max(0, column.width - cell.cell_len))
                 self.update_cell(table, key, column.key, cell)
 
@@ -598,7 +603,7 @@ class TextualApp(App):
             # Rendering the four header texts is cheap; the widget update is not, so only a changed text updates it.
             header_key = (width, *header_parts(screen, now, width, self.ascii, queued))
             if header_key != self._header_key or self._render_failed:
-                header.update(header_group(header_key[1:], width), layout=False)
+                header.update(header_group(header_key[1:], width, self.ascii), layout=False)
                 self._header_key = header_key
             # Account for the Overview scrollbar when the fixed blocks exceed the height.
             if snapshot is not self._last_snapshot or width != self._row_width:
@@ -632,11 +637,11 @@ class TextualApp(App):
         screen = screen or self.snapshot
         hints = ("↑↓ move · Tab section · n needs you · Enter detail/run/alert · o GitHub · r check now"
                  + (f" · t retry · c copy fix · {self.screen_rate()}" if self.help_visible else ""))
-        message = " · ".join(v for v in (self.message, screen.runtime.last_command.text
-                                         if screen.runtime.last_command else "") if v)
+        last = screen.runtime.last_command.text if screen.runtime.last_command else ""
+        message = symbols(" · ", self.ascii).join(v for v in (self.message, last) if v)
         key = (hints, message)
         if key != self._footer_key or self._render_failed:
-            self.query_one("#footer", Static).update(footer_text(1, hints, message))
+            self.query_one("#footer", Static).update(footer_text(1, hints, message, self.ascii))
             self._footer_key = key
 
     def action_move(self, delta):
@@ -714,7 +719,7 @@ class TextualApp(App):
             self.update_footer()
         elif isinstance(self.screen, ModalScreen):
             for footer in self.screen.query(".modal-navigation"):
-                footer.update(footer_text(0, "Esc back", message))
+                footer.update(footer_text(0, "Esc back", message, self.ascii))
 
     def action_open_detail(self):
         if not self.selected:
@@ -753,7 +758,7 @@ class TextualApp(App):
             bindings = self.screen.BINDINGS
             help_text = " · ".join(f"{binding.key} {binding.description}" for binding in bindings
                                    if isinstance(binding, Binding))
-            self.notify(help_text + " · ? help", title="Help", timeout=10)
+            self.notify(symbols(help_text + " · ? help", self.ascii), title="Help", timeout=10)
             return
         self.message = ""
         self.help_visible = not self.help_visible

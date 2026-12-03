@@ -7,14 +7,12 @@ from pathlib import Path
 from lightkeeper.models import Check, Comment, Review
 from lightkeeper.reviewer import (DEPLOY_FRAME, LOG_MAX_BYTES, PR_FRAME, ClaudeReviewer,
                                         ReviewerError, UnclearAnswer, build_deploy_prompt, build_pr_prompt,
-                                        excerpt_log, parse_deploy_answer, parse_envelope, parse_pr_answer,
+                                        excerpt_log, parse_deploy_answer_v2, pr_decision_v2,
                                         system_prompt)
 from lightkeeper.workspace import escape
 from tests.helpers import APPLY_JOB, HEAD, PLAN_JOB, PLAN_LOG_OK, RULES, make_file, make_pr, make_run
 
 ANSWER_V2 = {"action": "approve", "why": "Approved: only docs changed.", "watch": "", "summary": "", "findings": [], "reason": "docs only"}
-
-ANSWER = {"action": "approve", "body": "", "reason": "docs only", "notify": None}
 
 
 def envelope(structured, is_error=False, terminal_reason="completed"):
@@ -154,41 +152,28 @@ class ExcerptTests(unittest.TestCase):
 
 class AnswerTests(unittest.TestCase):
     def test_pr_answer_valid(self):
-        d = parse_pr_answer(parse_envelope(envelope(ANSWER)))
+        d = pr_decision_v2(ANSWER_V2)
         self.assertEqual((d.outcome, d.reason, d.source, d.body, d.notify), ("approve", "docs only", "ai", "", None))
-        d = parse_pr_answer({"action": "comment", "body": " CI failed in sast ", "reason": "r", "notify": " look "})
-        self.assertEqual((d.outcome, d.body, d.notify), ("comment", "CI failed in sast", "look"))
-        d = parse_pr_answer({"action": "nothing", "body": "", "reason": "unsure", "notify": ""})
+        d = pr_decision_v2(dict(ANSWER_V2, action="comment", summary=" CI failed in sast ", notify=" look "))
+        self.assertEqual((d.outcome, d.summary, d.notify), ("comment", "CI failed in sast", "look"))
+        d = pr_decision_v2(dict(ANSWER_V2, action="nothing", notify=""))
         self.assertEqual((d.outcome, d.notify), ("nothing", None))
 
     def test_pr_answer_unclear_cases(self):
-        for bad in ({**ANSWER, "action": "merge"}, {**ANSWER, "reason": ""}, {**ANSWER, "extra": 1},
-                    {"action": "approve", "reason": "x"}, {**ANSWER, "action": "comment", "body": " "},
-                    {**ANSWER, "action": "request_changes", "body": ""}, {**ANSWER, "notify": 5}):
+        for bad in (dict(ANSWER_V2, action="merge"), dict(ANSWER_V2, extra=1),
+                    {"action": "approve", "reason": "x"}, dict(ANSWER_V2, action="comment", why=" "),
+                    dict(ANSWER_V2, action="request_changes", why=""), dict(ANSWER_V2, notify=5)):
             with self.assertRaises(UnclearAnswer, msg=bad):
-                parse_pr_answer(bad)
+                pr_decision_v2(bad)
 
     def test_deploy_answer(self):
-        d = parse_deploy_answer({"decision": "approve", "reason": "one alarm"})
+        d = parse_deploy_answer_v2({"decision": "approve", "reason": "one alarm", "summary": "Safe"})
         self.assertEqual((d.outcome, d.reason), ("approve", "one alarm"))
-        for bad in ({"decision": "maybe", "reason": "x"}, {"decision": "approve", "reason": ""},
-                    {"decision": "approve", "reason": "x", "extra": 1}):
+        for bad in ({"decision": "maybe", "reason": "x", "summary": "Safe"},
+                    {"decision": "approve", "reason": "x"},
+                    {"decision": "approve", "reason": "x", "summary": "Safe", "extra": 1}):
             with self.assertRaises(UnclearAnswer, msg=bad):
-                parse_deploy_answer(bad)
-
-    def test_envelope_transport_vs_unclear(self):
-        for bad in ("not json", "[]", json.dumps({"type": "result", "result": "approve"})):
-            with self.assertRaises(UnclearAnswer, msg=bad):
-                parse_envelope(bad)
-        for bad in (envelope(ANSWER, is_error=True), envelope(ANSWER, terminal_reason="api_error")):
-            with self.assertRaises(ReviewerError, msg=bad):
-                parse_envelope(bad)
-        poison = json.dumps({"type": "result", "is_error": True, "subtype": "error_max_turns", "result": ""})
-        with self.assertRaises(UnclearAnswer):                                    # this input, not the CLI
-            parse_envelope(poison)
-        too_long = json.dumps({"type": "result", "is_error": True, "result": "prompt is too long"})
-        with self.assertRaises(UnclearAnswer):
-            parse_envelope(too_long)
+                parse_deploy_answer_v2(bad)
 
 
 class FakeRunner:

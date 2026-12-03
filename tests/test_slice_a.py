@@ -192,7 +192,6 @@ class IdentityTests(unittest.TestCase):
                 self.assertFalse(runner.quarantined)
                 self.assertEqual(journal.path.read_bytes(), before)
                 self.assertEqual(journal.watched_prs(), [key[:2]])
-                self.assertEqual(journal.deferred_keys("pr"), [list(key)])
                 gh.login.return_value = "me"
                 self.assertEqual(runner.tick(), {"applied": 1})
                 self.assertEqual(len(fake.writes), 1)
@@ -219,7 +218,6 @@ class IdentityTests(unittest.TestCase):
             self.assertEqual(gh.mock_calls, [call.login(timeout_s=15)])
             self.assertEqual(journal.path.read_bytes(), before)
             self.assertEqual(journal.pending_gates(), [key])
-            self.assertEqual(journal.deferred_keys("deployment"), [list(key)])
             gh.login.return_value = "me"
             fake.pending[key[:2]] = [PENDING_PROD]
             self.assertFalse(fake.notifications)

@@ -50,7 +50,6 @@ class Journal:
         self._protected: set[str] = set()
         self._defer: dict[str, str] = {}
         self._defer_since: dict[str, str] = {}
-        self._defer_kind: dict[str, str] = {}
         self._unknown: dict[str, dict] = {}
         self._owner_takeovers: set[tuple] = set()
         self._watched: dict[str, list] = {}                # "repo#n" -> [repo, number], open PRs ever seen
@@ -177,7 +176,6 @@ class Journal:
             if k not in self._defer or self._defer[k].split(":")[0] != reason.split(":")[0]:
                 self._defer_since[k] = rec.get("at", "")        # a new kind of wait (draft -> checks) restarts the clock
             self._defer[k] = reason
-            self._defer_kind[k] = rec.get("kind", "")
         elif ev in ("unknown", "owner_attempt"):
             self._unknown[k] = rec
         elif ev == "owner_error":
@@ -282,9 +280,6 @@ class Journal:
         """When the current run of deferrals for this key began (ISO), or None when not deferred."""
         k = key_str(key)
         return self._defer_since.get(k) if k in self._defer else None
-
-    def deferred_keys(self, kind: str) -> list[list]:
-        return [json.loads(k) for k, kd in self._defer_kind.items() if kd == kind and k in self._defer]
 
     def watched_prs(self) -> list[tuple[str, int]]:
         """Open pull requests the tool has ever touched; they stay watched until a `closed` event."""

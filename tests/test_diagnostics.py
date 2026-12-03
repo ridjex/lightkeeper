@@ -15,7 +15,7 @@ class DiagnosticsTests(unittest.TestCase):
     def test_terminal_controls_are_removed_from_plain_output_and_log(self):
         payload = ('start\x1b[31mred\x1b[0m\x1b]52;c;secret\x07'
                    '\x1b]52;c;also-secret\x1b\\\x1bMend\x00\r\b\n\tlast\x1b')
-        expected = 'startredend\n\tlast'
+        expected = 'startredend \tlast'
         self.assertEqual(cli.clean_log_text(payload), expected)
         with tempfile.TemporaryDirectory() as directory, patch('sys.stdout', new_callable=io.StringIO) as output:
             root = Path(directory)
@@ -67,4 +67,4 @@ class UnterminatedOscTests(unittest.TestCase):
     def test_unterminated_osc_loses_only_its_escape(self):
         from lightkeeper import __main__ as cli
         text = "org/repo#12: \x1b]title -> approved; posted review 99\nnext line"
-        self.assertEqual(cli.clean_log_text(text), "org/repo#12: title -> approved; posted review 99\nnext line")
+        self.assertEqual(cli.clean_log_text(text), "org/repo#12: title -> approved; posted review 99 next line")

@@ -35,14 +35,10 @@ class Runtime:
     current_item: ItemRef | None = None
     progress: tuple[int, int] = (0, 0)
     next_check_at: float | None = None
-    backoff: float = 0
     last_check_at: float | None = None
     last_check_ok: bool | None = None
     last_check_seconds: float = 0
     reviewer_paused_until: float = 0
-    policy_error: str | None = None
-    search_saturated: str | None = None
-    last_error: str | None = None
     started_at: float = 0
     login: str = ""
     gh_login: str | None = None
@@ -53,7 +49,6 @@ class Runtime:
     mode: str = "dry-run"
     model: str = ""
     effort: str = ""
-    policy_hash: str = ""
     config_dir: str = ""
     idle: str = "always"
     tempo: float = .8

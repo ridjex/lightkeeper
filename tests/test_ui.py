@@ -20,6 +20,7 @@ from lightkeeper.ui.model import Alert, ItemRef, ItemRow, Runtime, Stats
 from lightkeeper.ui.project import Observer, Projection, label
 from tests.helpers import FakeGh, FakeReviewer, HEAD, make_settings, make_pr, make_run, PENDING_PROD
 
+HAS_UI = all(importlib.util.find_spec(name) is not None for name in ("rich", "textual"))
 FIXTURE = Path(__file__).parent / "fixtures/tui.jsonl"
 NOW = datetime.fromisoformat("2026-10-10T10:00:00+00:00").timestamp()
 
@@ -36,7 +37,7 @@ def fixture_screen():
     for line in FIXTURE.read_text().splitlines():
         p.feed(json.loads(line))
     runtime = Runtime(phase="sleeping", phase_since=100, next_check_at=142, started_at=0,
-                      login="reviewer", mode="live", model="opus", effort="medium", policy_hash="bbbbbb",
+                      login="reviewer", mode="live", model="opus", effort="medium",
                       repos=("example/widget",), last_check_at=100, last_check_ok=True,
                       alerts=(Alert("search_saturated", "warning", "search hit its result limit", 90),))
     return p.screen(runtime, NOW)
@@ -247,13 +248,28 @@ class ProjectionTests(unittest.TestCase):
     def test_observer_snapshot_is_immutable_and_condition_lifecycle(self):
         observer = Observer(self.p, self.runtime, mono=lambda: 10, wall=lambda: NOW)
         old = observer.snapshot
-        observer("condition", key="policy_error", text="invalid rules")
+        observer("condition", key="settings_error", text="invalid rules")
         self.assertFalse(old.alerts)
         self.assertEqual(observer.snapshot.alerts[0].since, 10)
-        observer("condition", key="policy_error", text=None)
+        observer("condition", key="settings_error", text=None)
         self.assertFalse(observer.snapshot.alerts)
         observer("sleeping", seconds=60)
         self.assertEqual(observer.snapshot.runtime.next_check_at, 70)
+
+    def test_conditions_are_alerts_only_without_runtime_copies(self):
+        fields = {f.name for f in dataclasses.fields(Runtime)}
+        self.assertFalse(fields & {"policy_error", "search_saturated", "last_error", "backoff", "policy_hash"})
+        observer = Observer(self.p, self.runtime, mono=lambda: 10, wall=lambda: NOW)
+        for key, level in (("search_saturated", "warning"), ("tick_failed", "error")):
+            observer("condition", key=key, text="synthetic cause")
+            self.assertEqual([(a.key, a.level, a.text) for a in observer.snapshot.alerts],
+                             [(key, level, "synthetic cause")])
+            observer("condition", key=key, text=None)
+            self.assertFalse(observer.snapshot.alerts)
+        observer("condition", key="reviewer_paused", text="quota", seconds=60)
+        self.assertEqual(observer.snapshot.runtime.reviewer_paused_until, 70)
+        observer("condition", key="reviewer_paused", text=None)
+        self.assertEqual(observer.snapshot.runtime.reviewer_paused_until, 0)
 
 
 @unittest.skipUnless(importlib.util.find_spec("rich"), "Rich is optional")
@@ -283,9 +299,10 @@ class RenderTests(unittest.TestCase):
 
     def test_needs_you_row_and_plain_alert_keep_history_verdict(self):
         from lightkeeper.ui.model import HistoryRow
-        from lightkeeper.ui.rich_view import render, row_data
+        from lightkeeper.ui.rich_view import row_data
         screen = fixture_screen()
-        row = dataclasses.replace(screen.watching[0], state='silent')
+        self.assertNotIn('Enter opens it', screen.alerts[0].text)   # plain output has no keys
+        row =dataclasses.replace(screen.watching[0], state='silent')
         history = HistoryRow(row.item, 'silent', 'no patch', NOW)
         screen = dataclasses.replace(screen, watching=(row,), history=(history,))
         for ascii in (False, True):
@@ -295,26 +312,45 @@ class RenderTests(unittest.TestCase):
             self.assertGreaterEqual(widths[cells[0].index(state)], len('needs you'))
             _, historical = row_data(screen, screen.history, 100, 100, ascii, True)
             self.assertIn('silent', [cell.plain for cell in historical[0]])
-            alert_line = next(part for part in render(screen, 100, 250, 40, ascii).renderables
-                              if getattr(part, 'plain', '').startswith(' # widget' if ascii else ' ◆ widget'))
-            self.assertEqual(alert_line.style, 'bold yellow')
-            self.assertNotIn('Enter opens it', alert_line.plain)   # plain output has no keys
 
     def test_github_identity_header(self):
         screen = fixture_screen()
         for actual, expected in (("me", "gh me ✓"), ("other", "gh ✗ other"), (None, "gh …")):
             runtime = dataclasses.replace(screen.runtime, login="me", gh_login=actual, gh_confirmed=True if actual else None)
             shown = dataclasses.replace(screen, runtime=runtime)
-            self.assertIn(expected, self.render_text(shown, width=140))
+            self.assertIn(expected, self.header_text(shown, width=140))
         runtime = dataclasses.replace(screen.runtime, login="me", gh_login="me", gh_confirmed=True)
-        self.assertIn("gh me ok", self.render_text(dataclasses.replace(screen, runtime=runtime), ascii=True))
+        self.assertIn("gh me ok", self.header_text(dataclasses.replace(screen, runtime=runtime), ascii=True))
 
-    def render_text(self, screen, width=100, height=30, ascii=False, mono=100):
+    def header_text(self, screen, width=100, ascii=False, mono=100):
         from rich.console import Console
-        from lightkeeper.ui.rich_view import render
-        console = Console(width=width, height=height, record=True, file=io.StringIO(), color_system=None)
-        console.print(render(screen, mono, width, height, ascii))
+        from lightkeeper.ui.rich_view import header_lines
+        console = Console(width=width, record=True, file=io.StringIO(), color_system=None)
+        console.print(header_lines(screen, mono, width, ascii))
         return console.export_text()
+
+    def test_one_map_replaces_only_the_screens_own_symbols(self):
+        from rich.text import Text
+        from lightkeeper.ui.rich_view import fit, footer_text, symbols
+        self.assertEqual(symbols("↑↓ move · … ×2 •", True), "Up/Down move | ... x2 -")
+        self.assertEqual(symbols("↑↓ move · … ×2 •"), "↑↓ move · … ×2 •")
+        for width, expected in ((9, "long text"), (8, "long ..."), (2, ".."), (0, "")):
+            self.assertEqual(fit(Text("long text"), width, True).plain, expected)
+        self.assertEqual(fit(Text("long text"), 8).plain, "long te…")
+        footer = footer_text(1, "↑↓ move · q quit", "user wrote · and …", True).plain
+        self.assertIn("user wrote · and …", footer)
+        self.assertTrue(footer.replace("user wrote · and …", "").isascii())
+
+    def test_ascii_header_at_every_phase_and_width(self):
+        screen = fixture_screen()
+        item = ItemRef("pr", "example/" + "long" * 20, 123456)
+        for fields in (dict(phase="reviewing", current_item=item), dict(phase="finishing", current_item=item),
+                       dict(phase="checking", phase_reason="new push"), dict(phase="sleeping")):
+            shown = dataclasses.replace(screen, runtime=dataclasses.replace(screen.runtime, **fields))
+            for width in (30, 60, 100, 160):
+                output = self.header_text(shown, width, ascii=True)
+                self.assertTrue(output.isascii(), output)
+                self.assertTrue(all(len(line) <= width for line in output.splitlines()))
 
     def test_all_glyphs_are_one_cell(self):
         from rich.cells import cell_len
@@ -322,10 +358,9 @@ class RenderTests(unittest.TestCase):
         for g in [*(s[0] for s in STATES.values()), *(s[1] for s in STATES.values()), *SPINNER, "◆", "▲"]:
             self.assertEqual(cell_len(g), 1, g)
 
-    def test_author_ci_width_ascii_and_history(self):
-        from rich.cells import cell_len
+    def test_ci_counts_author_width_and_glyphs(self):
         from lightkeeper.ui.model import HistoryRow
-        from lightkeeper.ui.rich_view import ci_text
+        from lightkeeper.ui.rich_view import ci_text, row_data
         item = ItemRef("pr", "example/widget", 42, "abcdefa", "A sample change", author="contributor-long-name")
         rows = (ItemRow(item, "waiting", "checks running", NOW, ci=CICounts(14, 12, 1, 1)),
                 ItemRow(dataclasses.replace(item, number=43, author="writer"), "waiting", "draft", NOW, ci=CICounts()),
@@ -335,88 +370,54 @@ class RenderTests(unittest.TestCase):
                                      history=(HistoryRow(item, "approved", "", NOW),))
         for width in (100, 160):
             for ascii in (False, True):
-                output = self.render_text(screen, width=width, ascii=ascii)
-                watching, history = output.split("HISTORY")
-                self.assertTrue(all(cell_len(line) <= width for line in output.splitlines()))
-                self.assertIn("contributor-l…", watching)
-                self.assertEqual("contributor-l…" in history, width >= 140)
-                self.assertIn("+12 o1 x1" if ascii else "✓12 ○1 ✗1", watching)
-                self.assertIn("+1 o1 x1 -1" if ascii else "✓1 ○1 ✗1 –1", watching)
-                no_checks = next(line for line in watching.splitlines() if "#43" in line)
-                self.assertIn("-" if ascii else "–", no_checks)
+                widths, cells = row_data(screen, rows, 100, width, ascii)
+                self.assertEqual(widths[3], 14)                     # a long author is cut, never the CI counts
+                self.assertEqual([row[-2].plain for row in cells],
+                                 ["+12 o1 x1", "-", "+1 o1 x1 -1"] if ascii else ["✓12 ○1 ✗1", "–", "✓1 ○1 ✗1 –1"])
+                _, historical = row_data(screen, screen.history, 100, width, ascii, True)
+                self.assertEqual(item.author in [cell.plain for cell in historical[0]], width >= 140)
                 if ascii:
-                    self.assertNotIn("✓", output)
-                    self.assertNotIn("○", output)
-                    self.assertNotIn("✗", output)
+                    self.assertTrue(all(cell.plain.isascii() for row in (*cells, *historical) for cell in row))
         styled = ci_text(CICounts(3, 1, 1, 1))
         self.assertEqual({span.style for span in styled.spans}, {"green", "yellow", "red"})
         self.assertEqual(ci_text(None).plain, "?")
 
     def test_wake_phase_and_author_controls_are_literal(self):
+        from lightkeeper.ui.rich_view import row_data
         screen = fixture_screen()
         row = ItemRow(ItemRef("pr", "example/widget", 42, author="writer\x1b[2J"), "waiting", "draft", NOW)
-        screen = dataclasses.replace(screen, watching=(row,), runtime=dataclasses.replace(
+        screen = dataclasses.replace(screen, runtime=dataclasses.replace(
             screen.runtime, phase="checking", phase_reason="new push on example/widget#42"))
-        output = self.render_text(screen)
-        self.assertIn("checking now (new push on example/widget#42)", output)
-        self.assertIn("writer", output)
-        self.assertNotIn("\x1b", output)
+        self.assertIn("checking now (new push on example/widget#42)", self.header_text(screen))
+        _, cells = row_data(screen, (row,), 100, 100)
+        self.assertIn("writer", [cell.plain for cell in cells[0]])
 
-    def test_width_height_priority_and_literal_text(self):
-        from rich.cells import cell_len
-        base = fixture_screen()
-        extra = tuple(ItemRow(ItemRef("pr", "example/widget", n), "waiting", "reason " * 20, NOW - n)
-                      for n in range(20, 50))
-        screen = dataclasses.replace(base, watching=base.watching + extra,
-                                     history=(base.history * 3)[:15])
-        for width in (100, 160):
-            for height in (20, 30):
-                with self.subTest(width=width, height=height):
-                    output = self.render_text(screen, width, height)
-                    self.assertLessEqual(len(output.splitlines()), height)
-                    self.assertTrue(all(cell_len(line) <= width for line in output.splitlines()))
-                    self.assertIn("◆", output)
-                    self.assertIn("check the retry limit", output)
-                    self.assertIn("▲ search hit its result limit", output)
-                    self.assertIn("more", output)
-        output = self.render_text(base, height=40)
-        self.assertIn("[bold red]x[/]", output)
-        self.assertNotIn("\x1b", output)
-        self.assertNotIn("[2J", output)
-
-    def test_multiple_priority_rows_and_alerts_survive(self):
+    def test_needs_you_badge_survives_long_statistics(self):
         screen = fixture_screen()
-        rows = tuple(ItemRow(ItemRef("pr", "example/widget", n), "waiting", "wait", NOW,
-                             f"priority {n}" if n in (25, 28, 29) else None) for n in range(20, 50))
-        alerts = tuple(Alert(str(n), "warning", f"condition {n}", 0) for n in range(4))
-        screen = dataclasses.replace(screen, watching=screen.watching + rows, alerts=alerts,
-                                     stats=Stats(dry_run=(("approve", 100), ("request_changes", 100), ("comment", 100))))
-        for height in (20, 30):
-            for width in (100, 160):
-                output = self.render_text(screen, width, height)
-                self.assertLessEqual(len(output.splitlines()), height)
-                for n in (25, 28, 29):
-                    self.assertIn(f"priority {n}", output)
-                self.assertIn("◆ 4 needs you", output.splitlines()[1])
-                self.assertIn("+1 more alerts", output)
-                for n in range(3):
-                    self.assertIn(f"▲ condition {n}", output)
+        rows = tuple(ItemRow(ItemRef("pr", "example/widget", n), "waiting", "wait", NOW, f"priority {n}")
+                     for n in (25, 28, 29))
+        screen = dataclasses.replace(screen, watching=screen.watching + rows, stats=Stats(
+            dry_run=(("approve", 100), ("request_changes", 100), ("comment", 100))))
+        for width in (100, 160):
+            for ascii in (False, True):
+                second = self.header_text(screen, width, ascii).splitlines()[1]
+                self.assertIn("# 4 needs you" if ascii else "◆ 4 needs you", second)
 
-    def test_ascii_overdue_long_label_and_no_color(self):
-        from rich.cells import cell_len
+    def test_ascii_overdue_and_long_label_keep_the_number(self):
+        from lightkeeper.ui.rich_view import row_data
         s = fixture_screen()
         row = ItemRow(ItemRef("pr", "example/" + "long" * 20, 123456), "waiting", "wait", NOW, "look")
-        s = dataclasses.replace(s, watching=(row,))
-        output = self.render_text(s, ascii=True, mono=200)
-        self.assertIn("overdue", output)
-        self.assertIn("#123456", output)
-        self.assertNotIn("◆", output)
-        self.assertTrue(all(cell_len(line) <= 100 for line in output.splitlines()))
+        self.assertIn("overdue", self.header_text(s, ascii=True, mono=200))
+        widths, cells = row_data(s, (row,), 100, 100, True)
+        label_cell = cells[0][2]
+        self.assertTrue(label_cell.plain.endswith("...#123456"))
+        self.assertLessEqual(label_cell.cell_len, widths[2])
+        self.assertTrue(label_cell.plain.isascii())
 
     def test_last_check_clock_is_stable_between_frames(self):
         screen = dataclasses.replace(fixture_screen(), mono_at=100)
-        first = self.render_text(screen, width=160, mono=100)
-        later = self.render_text(screen, width=160, mono=130)
+        first = self.header_text(screen, width=160, mono=100)
+        later = self.header_text(screen, width=160, mono=130)
         self.assertEqual(first.split("last check ")[1].splitlines()[0],
                          later.split("last check ")[1].splitlines()[0])
 
@@ -430,6 +431,134 @@ class RenderTests(unittest.TestCase):
         self.assertIn("needs you: widget#1", output)
         self.assertIn("alerts: widget#1 needs you:", output)
         self.assertIn("search hit its result limit", output)
+        narrow = Console(width=30, file=io.StringIO(), record=True)
+        print_summary(fixture_screen(), narrow, ascii=True)
+        output = narrow.export_text()
+        self.assertIn("...", output)
+        self.assertTrue(output.isascii(), output)
+
+
+@unittest.skipUnless(HAS_UI, "optional UI dependencies are not installed")
+class OverviewTests(unittest.IsolatedAsyncioTestCase):
+    """What the Textual app draws, line by line, after every cut Rich and Textual make."""
+
+    def app(self, screen, ascii=False):
+        import threading
+        from lightkeeper.commands import CommandInbox
+        from lightkeeper.ui.textual_app import TextualApp
+        observer = Observer(Projection(), screen.runtime)
+        observer.snapshot = screen
+        worker = Mock(runner=Mock(cancelled=False, commands=CommandInbox(threading.Event())),
+                      poll_join=Mock(return_value=False))
+        app = TextualApp(observer, worker, opener=Mock(), clock=lambda: 100, mono=lambda: 100)
+        app.ascii = ascii
+        return app
+
+    def drawn(self, app):
+        from textual.widgets import DataTable, Static
+        # Textual's own decorations (borders, the arrow of a select) are not the tool's text.
+        return "\n".join(widget.render_line(y).text for widget in app.screen.walk_children()
+                         if isinstance(widget, (Static, DataTable)) and "arrow" not in widget.classes
+                         for y in range(widget.size.height))
+
+    async def test_rows_stay_inside_the_width_in_priority_order_and_literal(self):
+        from rich.cells import cell_len
+        base = fixture_screen()
+        extra = tuple(ItemRow(ItemRef("pr", "example/widget", n, author="contributor-long-name"), "waiting",
+                              "reason " * 20, NOW - n, f"priority {n}" if n in (25, 28) else None)
+                      for n in range(20, 50))
+        screen = dataclasses.replace(base, watching=base.watching + extra)
+        for width in (100, 160):
+            app = self.app(screen)
+            async with app.run_test(size=(width, 60)) as pilot:
+                await pilot.pause()
+                output = self.drawn(app)
+                self.assertTrue(all(cell_len(line) <= width for line in output.splitlines()))
+                for expected in ("◆", "check the retry limit", "priority 25", "priority 28", "contributor-l…",
+                                 "▲ search hit its result limit", "[bold red]x[/]"):
+                    self.assertIn(expected, output)
+                self.assertNotIn("\x1b", output)
+                self.assertNotIn("[2J", output)
+                watching = [row for section, row in app.rows if section == "watching"]
+                self.assertEqual([bool(row.needs_you) for row in watching[:4]], [True, True, True, False])
+                alerts = [app.alert_text(row, screen, 100) for section, row in app.rows if section == "alerts"]
+                self.assertEqual(alerts[0].style, "bold yellow")
+
+    async def test_ascii_mode_draws_only_ascii_on_every_screen(self):
+        from lightkeeper.engines.base import Identity
+        from lightkeeper.settings import load_settings, settings_digest
+        from lightkeeper.ui.detail import ConfirmOwnerApprove, ConfirmReopen, PRDetail
+        from lightkeeper.ui.editor import Editor
+        from lightkeeper.ui.menu import Menu, ScreenForm
+        from lightkeeper.ui.repos import Confirm, RepoForm
+        screen = fixture_screen()
+        long = dataclasses.replace(screen.watching[0], why="reason " * 40, needs_you=None, item=dataclasses.replace(
+            screen.watching[0].item, number=90, author="contributor-long-name", title="title " * 40))
+        repeated = dataclasses.replace(screen.history[0], why="", repeats=3)
+        cut = dataclasses.replace(screen.history[0], why="verdict " * 40)
+        alert = Alert("unknown_write", "error", "write uncertain " * 20, 90, fix_command="fake fix")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "settings.toml").write_text('[identity]\nlogin="reviewer"\n[repos."example/widget"]\n')
+            (root / "rules.md").write_text("Synthetic rules\n")
+            runtime = dataclasses.replace(screen.runtime, config_dir=str(root), gh_login="reviewer", gh_confirmed=True,
+                                          engine_identity=Identity(False, account="me", detail="expired"),
+                                          update_version="99.0.0")
+            screen = dataclasses.replace(screen, runtime=runtime, watching=(*screen.watching, long),
+                                         history=(repeated, cut, *screen.history), alerts=(alert, *screen.alerts),
+                                         unknown_items=(long.item,))
+            for width in (45, 160):
+                app = self.app(screen, ascii=True)
+                async with app.run_test(size=(width, 60)) as pilot:
+                    async def check(name):
+                        await app.workers.wait_for_complete()
+                        await pilot.pause()
+                        output = self.drawn(app)
+                        stray = sorted({c for c in output if not c.isascii()})
+                        self.assertEqual(stray, [], f"{name} at {width}: {output}")
+                        return output
+                    output = await check("overview")
+                    self.assertIn("...", output)
+                    if width >= 100:
+                        self.assertIn("(x3)", output)
+                    self.assertIn("Up/Down move | Tab section", " ".join(output.split()))
+                    app.refresh_timed_cells(screen, 130)
+                    await check("timed cells")
+                    await pilot.press("enter", "question_mark")
+                    await check("expanded alert and help")
+                    for key in ("2", "3"):
+                        await pilot.press(key)
+                        await check(f"screen {key}")
+                    await pilot.press("1")
+                    settings, digest = load_settings(root), settings_digest(root)
+                    item = screen.watching[0].item
+                    for view in (PRDetail(screen.watching[0]), Menu(), ScreenForm(settings, digest),
+                                 RepoForm(settings, digest, "example/widget"), Confirm("Confirm?"),
+                                 ConfirmReopen(item, Mock()), ConfirmOwnerApprove(item, runtime, "comment", "", "", Mock()),
+                                 Editor(root / "rules.md", b"", "", Mock(), root)):
+                        await app.push_screen(view)
+                        if isinstance(view, PRDetail):
+                            view.action_prompt()
+                        await check(type(view).__name__)
+                        app.pop_screen()
+
+    async def test_ascii_mode_keeps_user_content(self):
+        screen = fixture_screen()
+        content = "naïve · a…b ×2 ↑"
+        row = dataclasses.replace(screen.watching[0], why=content, needs_you=content,
+                                  item=dataclasses.replace(screen.watching[0].item, title=content))
+        screen = dataclasses.replace(screen, watching=(row,), alerts=(Alert("x", "warning", content, 90),), history=())
+        app = self.app(screen, ascii=True)
+        async with app.run_test(size=(160, 50)) as pilot:
+            await pilot.pause()
+            output = self.drawn(app)
+            self.assertIn(content, output)
+            self.assertTrue(output.replace(content, "").isascii())
+            await pilot.press("n", "enter")
+            await pilot.pause()
+            output = self.drawn(app)
+            self.assertIn(f"#{row.item.number} | {content}", output)
+            self.assertTrue(output.replace(content, "").isascii())
 
 
 class IntegrationTests(unittest.TestCase):
@@ -634,6 +763,22 @@ class DocumentTests(unittest.TestCase):
         design = self.text("docs/design.md")
         self.assertNotIn("Status: 0.1.0", design)
         self.assertIn("## What the tool is for", design)
+        self.assertNotIn("Legacy answer schema", design)
+        self.assertIn("readers of both marker forms remain supported", design)
+        self.assertIn("In `CHANGELOG.md`, rename `[Unreleased]`", self.text("docs/release.md"))
         backlog = self.text("docs/backlog.md")
-        for heading in ("## Soon", "## Later", "## Known limits (not planned)"):
-            self.assertIn(heading, backlog)
+        for expected in ("## Soon Nothing open. ## Later Nothing open. ## Closed without a change",
+                         "## Known limits (accepted)"):
+            self.assertIn(expected, backlog)
+
+    def test_decisions_are_newest_first_and_mark_superseded_entries(self):
+        import re
+        text = (Path(__file__).resolve().parents[1] / "docs/decisions.md").read_text(encoding="utf-8")
+        dates = re.findall(r"^- (\d{4}-\d{2}-\d{2}) · ", text, re.MULTILINE)
+        self.assertEqual(dates, sorted(dates, reverse=True))
+        entries = re.split(r"^- ", text, flags=re.MULTILINE)[1:]
+        marked = {title: next((e for e in entries if title in e), "").rstrip().endswith(f"{date})")
+                  for title, date in (("A removed file is visible", "2026-11-25"), ("empty blob is visible", "2026-11-25"),
+                                      ("Wait for required checks only", "2026-11-17"),
+                                      ("The model gets no tools", "2026-11-11"))}
+        self.assertTrue(all(marked.values()), marked)

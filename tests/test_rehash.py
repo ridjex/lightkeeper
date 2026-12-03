@@ -137,7 +137,7 @@ class RehashTests(unittest.TestCase):
         runtime = Runtime(repos=(KEY[0],))
         screen = self.projection.screen(runtime, 0)
         pending = self.journal.pending_gates()
-        deferred = self.journal.deferred_keys("pr")
+        deferred = self.journal.defer_reason((KEY[0], 2, "abc"))
         unknown = self.journal.unknown_records()
         record = self.journal.append_rehash("old123", {KEY[0]: "newjudgement"})
         self.assertEqual(set(record), {"v", "event", "from", "to", "at"})
@@ -148,7 +148,7 @@ class RehashTests(unittest.TestCase):
         self.assertEqual(self.projection.screen(runtime, 0), screen)
         self.assertEqual(self.journal.summary(), summary)
         self.assertEqual(self.journal.pending_gates(), pending)
-        self.assertEqual(self.journal.deferred_keys("pr"), deferred)
+        self.assertEqual(self.journal.defer_reason((KEY[0], 2, "abc")), deferred)
         self.assertEqual(self.journal.unknown_records(), unknown)
         self.assertNotIn((KEY[0], 0), self.journal.watched_prs())
         for n in (0, 1, 2):

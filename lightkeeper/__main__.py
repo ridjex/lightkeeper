@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import calendar
+import copy
 import faulthandler
 import hashlib
 import json
@@ -18,6 +19,7 @@ import os
 import subprocess
 import sys
 import time
+import unicodedata
 from pathlib import Path
 
 from .engines.base import AuthError, QuotaError
@@ -27,11 +29,12 @@ from .commands import CommandInbox, StopEvent
 from .github import Gh, GhError, GhTimeout, PRStatus
 from .journal import Journal, JournalError, Lock, key_str
 from .migrate import migrate, rehash
-from .settings import Settings, SettingsError, changed_components, config_path, load_settings, prepare_config_dir
-from .models import MARKER, AnswerV2, Decision, Finding, PullRequest, WorkflowRun, is_automated
+from .settings import REPO_NAME, Settings, SettingsError, changed_components, config_path, load_settings, prepare_config_dir
+from .models import Check, MARKER, AnswerV2, Decision, Finding, PullRequest, WorkflowRun, is_automated
 from .posting import owner_approval_body, render_body
 from .policy import POLL_INTERVAL_S, PolicyError, approve_floor, evaluate_pr
 from .reviewer import ClaudeReviewer, ReviewerError, UnclearAnswer
+from .workspace import write_private
 
 # Textual switches the terminal to the kitty keyboard protocol while a screen is open. Every key the dashboard
 # and the preview use has a plain encoding, so the protocol buys nothing here, and a terminal that keeps the
@@ -58,12 +61,37 @@ _TERMINAL_CONTROLS = re.compile(
 
 
 def clean_log_text(text: str) -> str:
-    return _TERMINAL_CONTROLS.sub("", text)
+    text = _TERMINAL_CONTROLS.sub("", text)
+    return "".join(" " if c in "\n\u2028\u2029" else c for c in text
+                   if c in "\n\t" or unicodedata.category(c) not in ("Cc", "Cf", "Cs"))
+
+
+def _link_line(link: str) -> str:
+    """The tool's own second line under a journal line: the item's address, indented under the text."""
+    return f"\n{'':>51}{clean_log_text(link)}" if link else ""
 
 
 class PlainLogFormatter(logging.Formatter):
     def format(self, record):
-        return clean_log_text(super().format(record))
+        safe = copy.copy(record)
+        safe.msg, safe.args = clean_log_text(record.getMessage()), ()
+        safe.exc_text = None
+        return super().format(safe) + _link_line(getattr(record, "link", ""))
+
+    def formatException(self, exc_info):
+        text = super().formatException(exc_info)
+        # Preserve traceback structure, but an exception's message is untrusted too.
+        pending, seen = [exc_info[1]], set()
+        while pending:
+            exc = pending.pop()
+            if exc is None or id(exc) in seen:
+                continue
+            seen.add(id(exc))
+            message = str(exc)
+            if message:
+                text = text.replace(message, clean_log_text(message))
+            pending.extend((exc.__cause__, exc.__context__, *getattr(exc, "exceptions", ())))
+        return "\n".join(clean_log_text(line) for line in text.split("\n"))
 
 
 def default_state_root() -> Path:
@@ -133,11 +161,11 @@ def configure_diagnostics(state_dir: Path) -> None:
     threading.excepthook = _thread_exception
 
 
-def log(msg: str) -> None:
+def log(msg: str, link: str = "") -> None:
     msg = clean_log_text(msg)
-    _logger.info(msg)
+    _logger.info(msg, extra={"link": link})
     if _plain:
-        print(time.strftime("%H:%M:%S"), msg, flush=True)
+        print(time.strftime("%H:%M:%S"), msg + _link_line(link), flush=True)
 
 
 def item_url(kind: str, key, fields: dict) -> str:
@@ -186,7 +214,7 @@ def _parse_iso(stamp: str) -> float:
 
 def check_repo(gh, name: str) -> str:
     """The same read-only access check for CLI and Runner commands."""
-    if not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", name):
+    if not REPO_NAME.fullmatch(name):
         raise ValueError("repository must be org/name")
     try:
         info = gh.json(["api", f"repos/{name}"])
@@ -223,7 +251,7 @@ class Runner:
         self._identity_failures = 0
         self._last_gh_login = None
         self._writes_blocked = None
-        self._tick_failures = 0       # consecutive ticks that raised: drives the backoff
+        self._tick_failures = 0       # consecutive failed or throttled ticks: drives the backoff
         self._error_ticks = 0         # consecutive ticks with any item error: drives the alert only
         self._rate_limited = False
         configure_logging(journal.path.parent, _plain)
@@ -609,7 +637,8 @@ class Runner:
             now = self.clock()
             reset = cause.reset_at if isinstance(cause, QuotaError) else None
             deadline = reset if reset is not None and reset > now else now + REVIEWER_PAUSE_S
-            self.reviewer_paused_until = max(self.reviewer_paused_until, deadline)
+            # Weekly quotas are real; probe again within eight days even for a bogus reset time.
+            self.reviewer_paused_until = min(max(self.reviewer_paused_until, deadline), now + 8 * 86400)
             detail = " ".join(str(exc).split()).removeprefix("claude reported an error: ")[:100]
             until = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(self.reviewer_paused_until))
             message = (f"engine quota exhausted; resets at {until}: {detail}" if isinstance(cause, QuotaError)
@@ -868,7 +897,7 @@ class Runner:
     @staticmethod
     def _save_rendered(decision, body):
         if session := decision.data.get("session"):
-            (Path(session) / "rendered.md").write_text(body, encoding="utf-8")
+            write_private(Path(session) / "rendered.md", body)
 
     # ---------- deployments (approve | ignore)
     def process_run(self, repo: str, run_id: int) -> str:
@@ -888,6 +917,8 @@ class Runner:
             if self.cancelled:
                 break
             outcomes.append(self._process_environment(run, env))
+            if self._rate_limited:
+                break
         acted = [o for o in outcomes if o != "skip"]
         return acted[0] if acted else "skip"
 
@@ -908,13 +939,15 @@ class Runner:
                                                  [[j.job_id, j.status, j.conclusion] for j in jobs]]).encode()).hexdigest()[:16]
         if self.journal.is_final(key, self.settings.judgement(run.repo).hash, self.mode(run.repo), fingerprint):
             return "final"
-        data = {"environment_id": env.env_id, "environment": env.name}
+        data = {"environment_id": env.env_id, "environment": env.name,
+                "failed_jobs": [j.job_id for j in jobs if Check(j.name, j.status, j.conclusion).failed]}
         running = [j.name for j in jobs if j.status in RUNNING_JOB_STATES]
         if running:                                          # the model must not judge a half-finished run
             return self._settle_deploy(key, Decision("defer", f"jobs still running: {', '.join(running[:3])}",
                                                      "readiness", data=data), None, fingerprint)
         stored = self._stored_decision(key, fingerprint)
         if stored:
+            stored = replace(stored, data={**stored.data, **data})
             return self._settle_deploy(key, stored, lambda: self._write_gate(run, stored), fingerprint)
         if reason := self._model_pause_reason():
             return self._settle_deploy(key, Decision("defer", reason, "ai", data=data), None, fingerprint)
@@ -1005,6 +1038,10 @@ class Runner:
                 if current.attempt != run.attempt or current.head_sha != run.head_sha:
                     return {"defer": "run was re-run or changed during assessment"}
                 pending = self.gh.pending_deployments(run.repo, run.run_id)
+                jobs = self.gh.jobs(run.repo, run.run_id, run.attempt)
+                if any(Check(j.name, j.status, j.conclusion).failed
+                       and j.job_id not in decision.data.get("failed_jobs", ()) for j in jobs):
+                    return {"defer": "a job failed during assessment"}
             except (GhError, GhTimeout) as exc:
                 self._defer("deployment", key, f"could not check before posting: {exc}"[:300])
                 raise
@@ -1042,7 +1079,7 @@ class Runner:
 
     def _settle_deploy(self, key, decision: Decision, write, fingerprint: str) -> str:
         kind = "deployment"
-        if decision.outcome in ("satisfied", "ignore", "unclear"):
+        if decision.outcome in ("ignore", "unclear"):
             self._journal(kind, key, decision.outcome, reason=decision.reason, source=decision.source,
                           fingerprint=fingerprint, **decision.data)
             notify = decision.notify
@@ -1077,9 +1114,6 @@ class Runner:
             self._journal(kind, key, "would_approve", reason=decision.reason, source=decision.source,
                           fingerprint=fingerprint, **rendered)
             return "would_approve"
-        if "satisfied" in result:
-            self._journal(kind, key, "satisfied", reason=result["satisfied"], source="observed")
-            return "satisfied"
         if "unknown" in result:
             self._journal(kind, key, "unknown", reason=result["unknown"], source=decision.source, **decision.data, **rendered)
             return "unknown"
@@ -1105,7 +1139,7 @@ class Runner:
             word = f"{word} {fields['action']}"
         text = (fields.get("summary", "") if event == "applied" or event.startswith("would_")
                 else fields.get("text") or fields.get("reason") or "")
-        log(f"{item_label(kind, key):<42} {word:<26} {text[:160]}\n{'':>51}{url}")
+        log(f"{item_label(kind, key):<42} {word:<26} {text[:160]}", link=url)
 
     def _defer(self, kind: str, key, reason: str) -> None:
         if self.journal.defer_reason(key) != reason:
@@ -1165,6 +1199,9 @@ class Runner:
                              for login, state, env_ids in self.gh.run_approvals(repo, run_id))
             except Exception as exc:                           # noqa: BLE001 - never let one record stop the tick
                 log(f"reconcile {kind} {key_str(key)}: could not check ({type(exc).__name__}: {str(exc)[:200]})")
+                if isinstance(exc, GhError) and exc.rate_limited:
+                    self._rate_limited = True
+                    break
                 continue
             if ok and kind == "pr" and rec.get("action", "approve") != "approve":
                 self._journal(kind, key, "applied", action=rec["action"], fingerprint=rec.get("fingerprint"),
@@ -1187,7 +1224,7 @@ class Runner:
 
     def _guard(self, item: tuple[str, str, int], fn, count) -> str:
         """Run one item; an item without access is quarantined, any other failure is logged and counted so the
-        remaining items still get processed this tick. Returns the outcome ("error" on failure)."""
+        remaining items still get processed unless throttled. Returns the outcome ("error" on failure)."""
         if item in self.quarantined:
             return "skip"
         strikes = self._no_access.pop(item, 0)
@@ -1381,7 +1418,8 @@ class Runner:
             self.condition("reviewer_paused", None)
         try:
             if self.settings.login and self._check_identity():
-                # No login confirmation means no writes; skip this tick and retry in a minute.
+                # No login confirmation means no writes; throttling also backs off discovery.
+                self._tick_failures = self._tick_failures + 1 if self._rate_limited else 0
                 self.observe("tick_done", ok=False, seconds=time.monotonic() - started)
                 self._wake_reason = ""
                 return {}
@@ -1399,12 +1437,13 @@ class Runner:
         finally:
             self._in_tick = False
             self._tick_pause_reason = None
-        self._tick_failures = 0                  # one broken item must not slow every other review down
+        # Ordinary item failures stay local; throttling must slow the entire loop.
+        self._tick_failures = self._tick_failures + 1 if self._rate_limited else 0
         self._error_ticks = self._error_ticks + 1 if counts.get("error") else 0
         self.condition("tick_failed", "GitHub rate limited" if self._rate_limited else
                        f"errors in {self._error_ticks} ticks in a row; see run.log" if self._error_ticks >= 2 else None)
         self._unknown_condition()
-        self.observe("tick_done", ok=not bool(counts.get("error")), seconds=time.monotonic() - started)
+        self.observe("tick_done", ok=not (counts.get("error") or self._rate_limited), seconds=time.monotonic() - started)
         self._wake_reason = ""
         return counts
 
@@ -1422,6 +1461,8 @@ class Runner:
 
         if self.reconcile_unknown():
             count("reconciled")
+        if self._rate_limited:
+            return counts
         try:
             repos = tuple(r for r in self.settings.repos if self._in_scope(r))
             found, saturated = self.gh.search_review_requests(self.settings.login, repos) if repos else ([], False)
@@ -1438,12 +1479,14 @@ class Runner:
                           if self._in_scope(repo))
         for index, (repo, number) in enumerate(todo_prs, 1):
             self.drain_commands()
-            if self.cancelled:
+            if self.cancelled or self._rate_limited:
                 return counts
             if self._in_scope(repo):
                 self.observe("phase", phase="checking", kind="pr", key=(repo, number), progress=(index, len(todo_prs)))
                 self._guard(("pr", repo, number), lambda repo=repo, number=number: self.process_pr(repo, number), count)
-        if self.cancelled:
+                if self._rate_limited:
+                    return counts
+        if self.cancelled or self._rate_limited:
             return counts
         since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.clock() - NOTIFICATION_WINDOW_S))
         try:
@@ -1453,6 +1496,8 @@ class Runner:
             log(f"notifications: error, will retry next tick ({exc})")
             count("error")
             requests = []
+        if self._rate_limited:
+            return counts
         todo: dict[tuple[str, int], str | None] = {}
         fresh: dict[str, str] = {}
         direct: dict[str, set[int]] = {}
@@ -1470,6 +1515,8 @@ class Runner:
                 self._rate_limited |= isinstance(exc, GhError) and exc.rate_limited
                 log(f"{repo}: waiting runs unavailable, will retry next tick ({exc})")
                 count("error")
+                if self._rate_limited:
+                    return counts
                 continue
             discovered[repo] = updated_at
             for run_id in sorted(run_ids):
@@ -1481,12 +1528,14 @@ class Runner:
                 todo[(repo, run_id)] = self.seen_runs.get((repo, run_id))
         for index, ((repo, run_id), updated_at) in enumerate(todo.items(), len(todo_prs) + 1):
             self.drain_commands()
-            if self.cancelled:
+            if self.cancelled or self._rate_limited:
                 return counts
             self.observe("phase", phase="checking", kind="deployment", key=(repo, run_id),
                          progress=(index, len(todo_prs) + len(todo)))
             outcome = self._guard(("deployment", repo, run_id),
                                   lambda repo=repo, run_id=run_id: self.process_run(repo, run_id), count)
+            if self._rate_limited:
+                return counts
             if outcome in ("error", "quarantined"):
                 discovered.pop(repo, None)  # A failure before journaling a gate must remain discoverable.
             if outcome in ("applied", "ignore", "unclear", "satisfied", "would_approve", "final", "unknown") and updated_at:
@@ -1497,7 +1546,7 @@ class Runner:
 
 def _status(journal: Journal) -> int:
     journal.replay(read_only=True)
-    print(json.dumps(journal.summary(), indent=2, ensure_ascii=False))
+    print(json.dumps(journal.summary(), indent=2, ensure_ascii=True))
     return 0
 
 
@@ -1618,7 +1667,7 @@ def main(argv=None) -> int:
             return 2
         return run_preview(ascii=os.environ.get("LIGHTKEEPER_ASCII") == "1")
     if args.check_repo:
-        if not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", args.check_repo):
+        if not REPO_NAME.fullmatch(args.check_repo):
             print("repository must be org/name", file=sys.stderr)
             return 2
         try:

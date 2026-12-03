@@ -11,7 +11,7 @@ from textual.widgets import Button, Checkbox, DataTable, Input, Select, Static
 
 from ..settings import ACTIONS, RepoSettings, SettingsError, load_settings, save_settings, settings_digest
 from .editing import nonempty_utf8
-from .rich_view import footer_text, header_lines, multiline as text
+from .rich_view import footer_text, header_lines, multiline as text, symbols
 
 SAVED = "saved; the Runner re-checks before each write"
 
@@ -67,7 +67,8 @@ class Confirm(ModalScreen):
             yield Static(text(self.message), markup=False)
             yield Button("Confirm", id="confirm", variant="warning")
             yield Button("Cancel", id="cancel")
-        yield Static(footer_text(2, "Tab choose · Enter select · Esc cancel"), markup=False, classes="modal-navigation")
+        yield Static(footer_text(2, "Tab choose · Enter select · Esc cancel", ascii=self.app.ascii),
+                     markup=False, classes="modal-navigation")
 
     def action_cancel(self):
         self.dismiss(False)
@@ -158,7 +159,8 @@ class Repositories(Screen):
                     table.move_cursor(row=names.index(selected))
                 self._table_state = state
         self.query_one("#repos-footer", Static).update(footer_text(
-            2, "Space pause/resume · Enter edit · a add · n notes · Esc back", self._load_error or self.message))
+            2, "Space pause/resume · Enter edit · a add · n notes · Esc back", self._load_error or self.message,
+            self.app.ascii))
 
     def action_back(self):
         self.app.pop_screen()
@@ -256,24 +258,24 @@ class RepoForm(ModalScreen):
         self.message = ""
 
     def compose(self):
-        repo = self.original
+        repo, ascii = self.original, self.app.ascii
         with VerticalScroll(id="repo-form"):
-            yield Static(text("Repository · org/name (new repositories are checked before saving)"), markup=False)
+            yield Static(text(symbols("Repository · org/name (new repositories are checked before saving)", ascii)), markup=False)
             yield Input(repo.name, id="repo-name", disabled=self.repo_name is not None)
             yield Static(text("Enabled"), markup=False)
-            yield RepoCheckbox("Enabled · watch and review this repository", repo.enabled, id="enabled")
+            yield RepoCheckbox(symbols("Enabled · watch and review this repository", ascii), repo.enabled, id="enabled")
             yield Static(text("Post"), markup=False)
             yield Select([("dry-run", "dry-run"), ("live", "live")], value=repo.post, allow_blank=False, id="post")
             yield Static(text("live posts reviews; dry-run only records what would be posted"), markup=False, classes="field-help")
             yield Static(text("Remarks"), markup=False)
             yield Select([(v, v) for v in ("blockers", "important", "all")], value=repo.remarks, allow_blank=False, id="remarks")
-            yield Static(text("blockers only · blockers and important · everything"), markup=False, classes="field-help")
+            yield Static(text(symbols("blockers only · blockers and important · everything", ascii)), markup=False, classes="field-help")
             yield Static(text("Allowed actions"), markup=False)
             with Horizontal():
                 for label, action in zip(("Approve (A)", "Request changes (R)", "Comment (C)"), ACTIONS):
                     yield RepoCheckbox(label, action in repo.allowed, id=action)
             yield Static(text("Deployments"), markup=False)
-            yield RepoCheckbox("Deployments · review deployment gates", repo.deployments, id="deployments")
+            yield RepoCheckbox(symbols("Deployments · review deployment gates", ascii), repo.deployments, id="deployments")
             yield Static(text(), markup=False, id="form-footer")
             with Horizontal():
                 yield Button("Save", id="save", variant="primary")
@@ -281,7 +283,7 @@ class RepoForm(ModalScreen):
                 if self.repo_name:
                     yield Button("Remove", id="remove", variant="error")
 
-        yield Static(footer_text(2, "A approve · R request changes · C comment · Esc cancel"), markup=False, id="form-navigation")
+        yield Static(footer_text(2, "A approve · R request changes · C comment · Esc cancel", ascii=ascii), markup=False, id="form-navigation")
 
     def check_action(self, action, parameters):
         return not isinstance(self.focused, Input)
@@ -379,7 +381,7 @@ class RepoForm(ModalScreen):
                 if self.pending:
                     self.pending_since = self.app.clock()
                     self.pending_changes = (name, values)
-                    self.message = "checking access…"
+                    self.message = symbols("checking access…", self.app.ascii)
                     self.set_busy(True)
                 else:
                     self.message = self.app.message

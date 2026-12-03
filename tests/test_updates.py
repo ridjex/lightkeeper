@@ -43,16 +43,19 @@ class UpdateTests(TestCase):
             self.assertEqual(self.checker.available, '')
 
     def test_checks_require_repositories_and_successful_identity(self):
-        runner = cli.Runner(make_settings(), self.gh, Journal(self.root / 'journal.jsonl'))
+        sleeper = Mock()
+        runner = cli.Runner(make_settings(), self.gh, Journal(self.root / 'journal.jsonl'), sleeper=sleeper)
         runner.check_updates(force=True)
         self.gh.json.assert_not_called()
-        for login in ('someone-else', OSError('offline')):
+        for login, pauses in (('someone-else', []), (OSError('offline'), [1, 3])):
+            sleeper.reset_mock()
             self.gh.login.side_effect = login if isinstance(login, Exception) else None
             self.gh.login.return_value = login
             with patch.object(runner, '_probe_engine'), patch.object(cli, 'log'):
                 runner.tick()
                 runner.check_updates(force=True)
             self.gh.json.assert_not_called()
+            self.assertEqual([call.args[0] for call in sleeper.call_args_list], pauses)
         runner.settings = replace(runner.settings, repos={})
         runner._identity_checked = True
         runner.check_updates(force=True)

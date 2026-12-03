@@ -8,7 +8,7 @@ from textual.widgets import Static, TextArea
 
 from .editing import edit_file, read_file, save_text
 from .repos import Confirm, error_text
-from .rich_view import multiline as text
+from .rich_view import multiline as text, symbols
 
 
 def open_editor(app, path, validate, edited, *, config_dir):
@@ -53,7 +53,8 @@ class Editor(ModalScreen):
             yield TextArea(self.initial_text, soft_wrap=self.path.suffix == ".md",
                            tab_behavior="focus", show_line_numbers=False, id="editor-text")
             yield Static(text(), markup=False, id="editor-message")
-            yield Static(text("Ctrl-S save · Esc close · Ctrl-E open in $EDITOR", "dim"),
+            hints = symbols("Ctrl-S save · Esc close · Ctrl-E open in $EDITOR", self.app.ascii)
+            yield Static(text(hints, "dim"),
                          markup=False, classes="modal-navigation")
 
     def on_mount(self):

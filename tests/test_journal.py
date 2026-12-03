@@ -169,7 +169,6 @@ class JournalTests(unittest.TestCase):
         j.append(kind="pr", key=KEY, event="defer", mode="live", policy="p1", reason="ci pending")
         self.assertEqual(j.defer_reason(KEY), "ci pending")
         self.assertEqual(j.defer_since(KEY), j.last_at)
-        self.assertEqual(j.deferred_keys("pr"), [list(KEY)])
         self.assertEqual(j.watched_prs(), [("org/repo", 7)])
         self.assertFalse(j.is_final(KEY, "p1", "live"))
         j.append(kind="pr", key=KEY, event="unknown", mode="live", policy="p1", reason="timeout", action="comment")

@@ -29,6 +29,9 @@ STATES = {
     "error": ("!", "!", "bold red", "error"),
 }
 SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+# What the screen draws itself, for LIGHTKEEPER_ASCII and non-UTF-8 terminals.
+ASCII_SYMBOLS = str.maketrans({"·": "|", "…": "...", "×": "x", "•": "-", "↑": "Up/", "↓": "Down",
+                               "◆": "#", "▲": "^"})
 # Strip complete escape sequences before stripping remaining control/format characters.
 ESCAPES = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-_]")
 
@@ -44,6 +47,21 @@ def text(value="", style="") -> Text:
 def multiline(value="", style="") -> Text:
     """Preserve line breaks in bodies and detail panes, stripping all other controls."""
     return Text("\n".join(clean(line) for line in str(value).split("\n")), style=style, overflow="fold")
+
+
+def symbols(value, ascii=False):
+    """The screen's own wording; user content is never passed through here."""
+    return value.translate(ASCII_SYMBOLS) if ascii else value
+
+
+def fit(value: Text, width: int, ascii=False) -> Text:
+    """Truncate in place to `width` cells; Rich marks a cut with a non-ASCII ellipsis."""
+    if not ascii:
+        value.truncate(width, overflow="ellipsis")
+    elif value.cell_len > width:
+        value.truncate(max(0, width - 3), overflow="crop")
+        value.append("..."[:max(0, width)])
+    return value
 
 
 def age(seconds: float) -> str:
@@ -87,7 +105,7 @@ def ci_text(ci, ascii=False):
     return result
 
 
-def item_text(item, repos, width):
+def item_text(item, repos, width, ascii=False):
     # Ellipsise only the repository portion: the identifying #number always survives.
     suffix = f"#{item.number}"
     full_label = text(label(item, repos))
@@ -96,9 +114,8 @@ def item_text(item, repos, width):
         return full_label
     repo_name, _, environment = label(item, repos).partition(suffix)
     environment = text(environment)
-    environment.truncate(max(0, min(width // 3, width - len(suffix))), overflow="ellipsis")
-    repo = text(repo_name)
-    repo.truncate(max(0, width - len(suffix) - environment.cell_len), overflow="ellipsis")
+    fit(environment, max(0, min(width // 3, width - len(suffix))), ascii)
+    repo = fit(text(repo_name), max(0, width - len(suffix) - environment.cell_len), ascii)
     repo.append(suffix).append_text(environment)
     repo.stylize(Style(bold=True, link=clean(item.url)))
     return repo
@@ -112,27 +129,28 @@ def stats_text(screen, ascii=False, width=None):
         result.append("dry-run " + ", ".join(f"{n} would {a.replace('_', ' ')}" for a, n in screen.stats.dry_run), "italic")
         result.append("  ")
     count = sum(bool(r.needs_you) for r in screen.watching)
-    needs = f"{'#' if ascii else '◆'} {count} needs you"
+    needs = symbols(f"◆ {count} needs you", ascii)
     if width is not None and result.cell_len + len(needs) > width:
-        result.truncate(max(0, width - len(needs) - 2), overflow="ellipsis")
+        fit(result, max(0, width - len(needs) - 2), ascii)
         result.append("  ")
     result.stylize("dim")
     result.append(needs, "bold reverse yellow" if count else "dim yellow")
     return result
 
 
-def footer_text(current, hints="", message=""):
+def footer_text(current, hints="", message="", ascii=False):
+    """`hints` are the screen's own words; `message` may quote user content and stays as it is."""
     result = multiline()
     if message:
         result.append(clean(message) + "\n")
-    result.append("m menu · ", "dim")
+    result.append(symbols("m menu · ", ascii), "dim")
     for number, name in enumerate(("Overview", "Repositories", "Agent"), 1):
         if number > 1:
-            result.append(" · ", "dim")
+            result.append(symbols(" · ", ascii), "dim")
         result.append(f"{number} {name}", "bold reverse" if number == current else "dim")
-    result.append(" · L logs · q quit · ? help", "dim")
+    result.append(symbols(" · L logs · q quit · ? help", ascii), "dim")
     if hints:
-        result.append("\n" + clean(hints), "dim")
+        result.append("\n" + clean(symbols(hints, ascii)), "dim")
     return result
 
 
@@ -149,7 +167,7 @@ def idle_panel(screen, now, width, ascii=False, *, free_rows=14, no_color=False,
     """Ten picture rows plus status and tip; three text rows in a tight viewport."""
     deadline = screen.runtime.next_check_at
     check = f"next check in {countdown(deadline - now)}" if deadline is not None else "next check pending"
-    separator = " | " if ascii else " · "
+    separator = symbols(" · ", ascii)
     count = len(screen.runtime.repos)
     state = "watching" if screen.watching else "all quiet"
     status = separator.join((state, f"{count} {'repository' if count == 1 else 'repositories'} watched",
@@ -169,10 +187,10 @@ def idle_panel(screen, now, width, ascii=False, *, free_rows=14, no_color=False,
 
 
 def header_lines(screen: Screen, mono_now: float, width: int, ascii=False, queued=""):
-    return header_group(header_parts(screen, mono_now, width, ascii, queued), width)
+    return header_group(header_parts(screen, mono_now, width, ascii, queued), width, ascii)
 
 
-def header_group(parts, width: int):
+def header_group(parts, width: int, ascii=False):
     """Two header rows from the four texts of `header_parts`; the right-hand text is dropped when it does not fit."""
     header, right, stats, counts = parts
     wide = width >= 140
@@ -180,7 +198,10 @@ def header_group(parts, width: int):
     def header_line(left, right, required=False):
         table = Table.grid(expand=True)
         table.add_column(no_wrap=True, overflow="ellipsis", ratio=1)
-        if (required and width >= 60) or (wide and width - right.cell_len > left.cell_len + 2):
+        paired = (required and width >= 60) or (wide and width - right.cell_len > left.cell_len + 2)
+        if ascii:  # Cut before the table does; the parts themselves are compared later, so cut a copy.
+            left = fit(left.copy(), width - right.cell_len if paired else width, ascii)
+        if paired:
             table.add_column(no_wrap=True, overflow="ellipsis", justify="right", width=right.cell_len)
             table.add_row(left, right)
         else:
@@ -199,6 +220,7 @@ def header_parts(screen: Screen, mono_now: float, width: int, ascii=False, queue
     repo_count = f"{total} repos" + (f" ({live} live)" if live != total else "")
     wide = width >= 140
     elapsed = max(0, mono_now - runtime.phase_since)
+    dot = symbols(" · ", ascii)
     header = text(" lightkeeper", "bold")
     header.append("  ")
     failed = any(a.key == "gh_identity" for a in screen.alerts)
@@ -209,14 +231,14 @@ def header_parts(screen: Screen, mono_now: float, width: int, ascii=False, queue
     unchecked = runtime.gh_confirmed is None and not failed
     unconfirmed = runtime.gh_confirmed is False and not failed
     if unchecked:
-        identity = "gh ..." if ascii else "gh …"
+        identity = symbols("gh …", ascii)
     elif unconfirmed:
         identity = f"gh ? {clean(runtime.gh_login or 'unknown')} (unconfirmed)"
     elif not matches:
         identity += f" (expected {clean(runtime.login)})"
     header.append(identity + "  ", "dim" if unchecked or unconfirmed else "green" if matches else "red")
     health = runtime.engine_identity
-    mark = ("..." if ascii else "…") if health is None else (("ok" if ascii else "✓") if health.ok else ("x" if ascii else "✗"))
+    mark = symbols("…", ascii) if health is None else (("ok" if ascii else "✓") if health.ok else ("x" if ascii else "✗"))
     header.append(f"{clean(runtime.engine_name)} {clean(runtime.engine_profile)} {mark}  ",
                   "dim" if health is None else "green" if health.ok else "red")
     if runtime.updates and runtime.update_version:
@@ -227,12 +249,12 @@ def header_parts(screen: Screen, mono_now: float, width: int, ascii=False, queue
     if runtime.phase == "reviewing":
         header.append_text(glyph("reviewing", mono_now, ascii)).append(" reviewing ")
         if runtime.current_item:
-            header.append_text(item_text(runtime.current_item, runtime.repos, 30))
-        header.append(f" · {int(elapsed)}s", "red" if elapsed >= 300 else "yellow" if elapsed >= 120 else "cyan")
+            header.append_text(item_text(runtime.current_item, runtime.repos, 30, ascii))
+        header.append(f"{dot}{int(elapsed)}s", "red" if elapsed >= 300 else "yellow" if elapsed >= 120 else "cyan")
     elif runtime.phase == "finishing":
         header.append("finishing ")
         if runtime.current_item:
-            header.append_text(item_text(runtime.current_item, runtime.repos, 30))
+            header.append_text(item_text(runtime.current_item, runtime.repos, 30, ascii))
     elif runtime.phase in ("sleeping", "backoff") and runtime.next_check_at is not None:
         remaining = runtime.next_check_at - mono_now
         header.append(("backoff " if runtime.phase == "backoff" else "next check in ") +
@@ -242,16 +264,16 @@ def header_parts(screen: Screen, mono_now: float, width: int, ascii=False, queue
     else:
         header.append(runtime.phase + (f" {runtime.progress[0]}/{runtime.progress[1]}" if runtime.phase == "checking" else ""))
     if queued:
-        header.append(" · " + clean(queued), "yellow")
+        header.append(dot + clean(queued), "yellow")
     shown_config = str(runtime.config_dir).replace(str(Path.home()), "~", 1)
-    right = text(f"settings {shown_config} · {runtime.model}/{runtime.effort} · "
+    right = text(f"settings {shown_config}{dot}{runtime.model}/{runtime.effort}{dot}"
                  f"up {age(mono_now - runtime.started_at)}", "dim")
     last = "last check -"
     if runtime.last_check_at is not None:
         snapshot_mono = screen.mono_at if screen.mono_at is not None else mono_now
         stamp = screen.wall_now - max(0, snapshot_mono - runtime.last_check_at)
         last = f"last check {datetime.fromtimestamp(stamp):%H:%M:%S} {'ok' if runtime.last_check_ok else 'failed'} {runtime.last_check_seconds:.1f}s"
-    counts = text(repo_count + (" · " + last if wide else ""), "dim")
+    counts = text(repo_count + (dot + last if wide else ""), "dim")
     stats_width = width - counts.cell_len - 2 if width >= 60 else width
     return header, right, stats_text(screen, ascii, stats_width), counts
 
@@ -281,9 +303,9 @@ def row_data(screen, rows, mono_now, width, ascii=False, historical=False):
     for row in rows:
         leading = (datetime.fromtimestamp(row.at).strftime("%H:%M" if datetime.fromtimestamp(row.at).date() ==
                    datetime.fromtimestamp(screen.wall_now).date() else "%a %H:%M") if historical else
-                   (("#" if ascii else "◆") if row.needs_you else " "))
+                   (symbols("◆", ascii) if row.needs_you else " "))
         cells = [text(leading, "dim" if historical else "bold yellow"), glyph(row.state, mono_now, ascii),
-                 item_text(row.item, runtime.repos, item_width)]
+                 item_text(row.item, runtime.repos, item_width, ascii)]
         if show_author:
             cells.append(text(row.item.author))
         if wide:
@@ -292,7 +314,8 @@ def row_data(screen, rows, mono_now, width, ascii=False, historical=False):
                 cells.append(text(row.item.title or row.item.environment, "dim"))
         why = row.why if historical or row.state == "withheld" else row.needs_you or row.why
         if historical:
-            why = (f"({row.change_text or 'new rules'}) " if row.new_rules else "") + why + (f" (×{row.repeats})" if row.repeats > 1 else "")
+            why = ((f"({row.change_text or 'new rules'}) " if row.new_rules else "") + why
+                   + (symbols(f" (×{row.repeats})", ascii) if row.repeats > 1 else ""))
         needs_you = not historical and row.needs_you
         shown_word = ("dry " if row.dry_run or getattr(row, "repo_dry", False) else "") + ("needs you" if needs_you else word(row))
         style = "bold yellow" if needs_you else STATES[row.state][2]
@@ -368,9 +391,9 @@ def render(screen: Screen, mono_now: float, width: int, height: int, ascii: bool
 
 
 def print_summary(screen, console, ascii=False):
-    console.print(text(" lightkeeper stopped"))
-    console.print(stats_text(screen, ascii))
     needs = [label(r.item, screen.runtime.repos) for r in screen.watching if r.needs_you]
-    console.print(text(" needs you: " + (", ".join(needs) or "none")))
-    console.print(text(" alerts: " + ("; ".join(a.text for a in screen.alerts) or "none")))
-    console.print(text(f" log {screen.log_path}"))
+    for line in (text(" lightkeeper stopped"), stats_text(screen, ascii),
+                 text(" needs you: " + (", ".join(needs) or "none")),
+                 text(" alerts: " + ("; ".join(a.text for a in screen.alerts) or "none")),
+                 text(f" log {screen.log_path}")):
+        console.print(fit(line, console.width, ascii))

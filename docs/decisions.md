@@ -6,26 +6,32 @@ belongs in its commit and pull request.
 - 2026-12-03 · **The screen clears an alert by the notify record's tag, not by its text:** `ci-wait` ends with any event that ends the wait, `dismissed` survives the `ignore` it causes.
 - 2026-11-25 · **A file without a patch no longer refuses an approval:** in practice such files were generated text, vendored wheels and fixtures; the owner chose speed over a human look at each one. The model still sees them marked.
 - 2026-11-25 · **Quarantine needs three "no access" answers in a row:** GitHub once answered 404 for seconds on two repositories at once, and a single answer quarantined both until restart.
+- 2026-11-17 · **Only a required failed check is a code floor:** GitHub already blocks the merge on a required check, and optional checks (review bots, scanners, advisory jobs) fail for reasons unrelated to the change often enough that a blanket floor withheld a quarter of approvals; an optional failure is judged by the rules, and a failed required-check lookup still treats every check as required.
+- 2026-11-17 · **The search is the proof of team membership:** a pull request with a team on the request and no personal request is eligible only while `review-requested:` lists it; no team-membership call (it needs an extra token scope), and a failed search makes it wait a tick.
+- 2026-11-11 · **A removed file is visible without its patch:** the "patch not visible" floor exists for content the
+  model could not read; a removal has none, and the first oversized request reviewed was refused only for deleted binaries. (superseded 2026-11-25)
 - 2026-11-11 · **Built-in Read, Grep and Glob use the CLI's dontAsk workspace confinement:** verified CLI refusals cover traversal and external symlinks; no broker or kernel sandbox is added, and denied calls refuse approval.
 - 2026-11-11 · **Only generated names reach the filesystem:** GitHub paths stay escaped inside indexes and patches, so request material cannot become CLI configuration.
 - 2026-11-11 · **One whole-section inline rule for every size:** reserve pointers, then inline sections in order under 200,000 bytes; the model chooses what matters from complete files.
 - 2026-11-11 · **Coverage remains private:** opened/offered counts aid diagnosis without adding a mechanical sentence to the public review.
 - 2026-11-11 · **No frame-3 alias to frame 4:** old cap skips and other contextual outcomes need a real review once; the frame-2 alias still targets frozen frame 3, and final approvals remain final.
-
+- 2026-11-10 · **A gate the model leaves is the owner's to know about:** a deployment gate waits for a person, so
+  a model `ignore` raises the same alert as a code-raised condition; eligibility ignores stay silent.
+- 2026-11-10 · **A deployment is judged by what changed since the last success:** the gate fingerprint carries the
+  base of that comparison, so a new earlier success re-opens the gate; the prompt frame itself is unchanged.
+- 2026-11-10 · **Team review requests count:** most of a team's review asks go to a team or a CODEOWNERS group, not to one
+  person, so discovery uses `review-requested:` (personal and team) and relies on the watched-repository list to bound it.
+- 2026-11-09 · **Deployment notifications are wake signals, not run identities:** GitHub sends them without a run URL, so a fresh request lists the repository's waiting runs once; pending gates are the truth.
 - 2026-11-09 · **An absent review ten minutes after an unknown write means the write was lost:** a dismissed review still counts as written; closure or a new head is not a shortcut (auto-merge right after a 502 is the race); blob SHAs stay out of fingerprints so settled outcomes hold.
-- 2026-11-09 · **An added or removed empty blob is visible without a patch;** a file emptied by a modification keeps its patch, so the rule stays off `modified`.
+- 2026-11-09 · **An added or removed empty blob is visible without a patch;** a file emptied by a modification keeps its patch, so the rule stays off `modified`. (superseded 2026-11-25)
+- 2026-11-03 · **Render the already-sized idle rows directly:** preserve literal Rich Text, repaint changed rows without layout, and compare timed text before invalidating widgets; guard the whole color frame including Textual and serialization at 5 ms in the opt-in synthetic benchmark.
+- 2026-11-03 · **Keyboard focus is not picture visibility:** keep the adaptive 10 fps target on blur; pause only when the Overview picture is hidden, and retain backlog/lateness pacing and 30-frame recovery.
 - 2026-10-23 · **The light poll reads check names so both paths deduplicate alike:** superseded runs must not wake a full fetch every poll.
-
 - 2026-10-23 · **Model review alerts default off:** the owner can act on code-raised conditions; a non-approving review is the author's to act on, and History shows it anyway.
-
 - 2026-10-23 · **One check per workflow and job name (statuses per context):** active reruns supersede completed runs regardless of list order; within each group use startedAt, then completedAt, then createdAt, with list order only for ties or missing dates. Required flags remain matched by name.
-
 - 2026-10-21 · **Missing declared checks wait; failed lookups use all checks.** Branch declarations cover checks that have not reported, while a once-per-head warning and the old all-checks gate keep lookup failures from blocking owner and recovery paths.
-
-- 2026-10-21 · **Wait for required checks only**, because GitHub's own readiness is the owner's declared policy; all three approval floors stay unchanged, including failed optional checks.
-
+- 2026-10-21 · **Wait for required checks only**, because GitHub's own readiness is the owner's declared policy; all three approval floors stay unchanged, including failed optional checks. (superseded in part 2026-11-17)
 - 2026-10-21 · **Needs-you is an alert, not a counter.** An item waiting for a human is the one thing the screen exists to show; a small counter and a row mark were overlooked for hours, an alert line, a reverse badge and an amber beam are not.
-
 - 2026-10-15 · **Pace idle frames by timer lateness instead of a fixed lower rate** so fast terminals keep smooth motion while busy terminals skip frames and recover gradually; scene clocks never slow down.
 - 2026-10-15 · **Identity lookup failures retry and alert only after three failed checks** to avoid transient network noise while still blocking writes; a confirmed account mismatch stops and alerts at once.
 - 2026-10-15 · **Disclosure is on by default.** A public tool used by strangers in any jurisdiction should label automated comments unless its user decides otherwise; the first-person posting stays, the label is one line.
@@ -34,7 +40,6 @@ belongs in its commit and pull request.
 - 2026-10-15 · **The built-in editor is the default** so editing configuration needs no terminal-editor knowledge; Ctrl-E keeps the external editor available.
 - 2026-10-15 · **App.suspend runs only on the main thread** so Textual cannot render over the external editor while the Runner continues independently.
 - 2026-10-15 · **The prompt frame was edited once more before freezing** (grammar, no former-name clause) and the system prompt now travels in a private file, review bodies as JSON on stdin; neither appears in process arguments. Existing journals re-open their settled outcomes once; approved heads stay protected.
-
 - 2026-10-14 · **Menu, screen settings and the update reminder.** `m` opens a menu with every screen, action and setting on every screen; a Screen settings form patches only the `[screen]` table and applies at once; the Agent template key moved to `T`. Once a day the runner asks GitHub for the latest release through the user's `gh` and shows `update X.Y.Z` in the header; `[screen] updates = false` turns it off. The idle picture defaults to `always`. Audit fixes before release: session paths built only from validated parts and checked to stay under the state root, login validated as a GitHub login, Textual ≥ 8.2.7 and Rich ≥ 14.2, a failed journal append rolled back to its start, a stop on journals written by a newer version, umask 0077, control sequences stripped from plain output, migration resume trusting unchanged inputs, preview only in a terminal, every `gh` call pinned to github.com.
 - 2026-10-14 · **Renamed to lightkeeper**, the lighthouse keeper who watches while you are away. Reviews posted
   under the former name `approval-delegate` stay recognised; the frozen legacy frame for old journals is unchanged.
@@ -74,7 +79,7 @@ belongs in its commit and pull request.
   rules carry explicit exclusions; a pull request stays watched until closed; a dismissed automated review is a
   veto; your own review ends automation on that PR.
 - 2026-10-09 · **The model gets no tools and no MCP servers**, only complete context; an incomplete diff or an
-  over-sized context is never approved. Launch from an empty directory with a scrubbed environment; prompts on stdin.
+  over-sized context is never approved. Launch from an empty directory with a scrubbed environment; prompts on stdin. (superseded 2026-11-11)
 - 2026-09-17 · **Approvals are bound to the head SHA** and re-checked against a fingerprint right before writing.
 - 2026-09-17 · **Local foreground process on the user's own `gh` login; no PAT, no server, no Actions cron.**
   Why: approvals must come from the user's account, and nothing should be readable by other workflows.
@@ -82,16 +87,3 @@ belongs in its commit and pull request.
   notifications are overwritten by later events; deployment requests are their own threads.
 - 2026-09-17 · **Universal, not smart.** The code owns eligibility and writes; a model decides every request by
   a human-written rules file. No path globs, author lists or size ladders.
-- 2026-11-03 · **Keyboard focus is not picture visibility:** keep the adaptive 10 fps target on blur; pause only when the Overview picture is hidden, and retain backlog/lateness pacing and 30-frame recovery.
-- 2026-11-03 · **Render the already-sized idle rows directly:** preserve literal Rich Text, repaint changed rows without layout, and compare timed text before invalidating widgets; guard the whole color frame including Textual and serialization at 5 ms in the opt-in synthetic benchmark.
-- 2026-11-10 · **Team review requests count:** most of a team's review asks go to a team or a CODEOWNERS group, not to one
-  person, so discovery uses `review-requested:` (personal and team) and relies on the watched-repository list to bound it.
-- 2026-11-17 · **Only a required failed check is a code floor:** GitHub already blocks the merge on a required check, and optional checks (review bots, scanners, advisory jobs) fail for reasons unrelated to the change often enough that a blanket floor withheld a quarter of approvals; an optional failure is judged by the rules, and a failed required-check lookup still treats every check as required.
-- 2026-11-17 · **The search is the proof of team membership:** a pull request with a team on the request and no personal request is eligible only while `review-requested:` lists it; no team-membership call (it needs an extra token scope), and a failed search makes it wait a tick.
-- 2026-11-09 · **Deployment notifications are wake signals, not run identities:** GitHub sends them without a run URL, so a fresh request lists the repository's waiting runs once; pending gates are the truth.
-- 2026-11-10 · **A deployment is judged by what changed since the last success:** the gate fingerprint carries the
-  base of that comparison, so a new earlier success re-opens the gate; the prompt frame itself is unchanged.
-- 2026-11-10 · **A gate the model leaves is the owner's to know about:** a deployment gate waits for a person, so
-  a model `ignore` raises the same alert as a code-raised condition; eligibility ignores stay silent.
-- 2026-11-11 · **A removed file is visible without its patch:** the "patch not visible" floor exists for content the
-  model could not read; a removal has none, and the first oversized request reviewed was refused only for deleted binaries.

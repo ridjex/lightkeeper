@@ -337,6 +337,26 @@ class DetailPilots(IsolatedAsyncioTestCase):
             self.assertIn('Retry transient failures', contents(app))
             self.assertIn('Timeline', contents(app))
 
+    async def test_open_detail_survives_a_dropped_head_without_rebuilding_from_events(self):
+        p = Projection()
+        rec = dict(kind='pr', key=['org/repo', 7, HEAD], at='2026-10-10T10:00:00Z')
+        p.feed(dict(rec, event='applied', action='comment', summary='old summary', body='old body',
+                    session='/state/session'))
+        snapshot = p.screen(Runtime(repos=('org/repo',)), NOW)
+        app = self.app(snapshot)
+        async with app.run_test(size=(110, 40)) as pilot:
+            await pilot.press('enter')
+            self.assertIn('old body', contents(app))
+            # The projection drops a head's events and detail together; events alone are never a source.
+            for events in ({}, snapshot.events):
+                app.observer.snapshot = replace(snapshot, watching=(), history=(), details={}, events=events)
+                app.refresh_snapshot()
+                self.assertFalse(app._render_failed)
+                output = contents(app)
+                self.assertIn('nothing posted', output)
+                self.assertNotIn('old body', output)
+                self.assertEqual(app.screen.session(), '')
+
     async def test_footer_shows_only_results_of_commands_from_this_view(self):
         snapshot = fixture_screen()
         other = CommandResult('other', 'done', 'approved by you')

@@ -34,7 +34,6 @@ class WithheldTests(unittest.TestCase):
                     self.assertFalse(journal.is_final(KEY, policy, mode, fingerprint))
         self.assertEqual(journal.settled_outcome(KEY), "withheld")
         self.assertEqual(journal.watched_prs(), [(KEY[0], KEY[1])])
-        self.assertEqual(journal.deferred_keys("pr"), [list(KEY)])
         self.assertEqual(journal.defer_reason(KEY), REASON)
         self.assertIsNotNone(journal.defer_since(KEY))
         self.assertEqual(journal.summary()["settled"], 0)
@@ -64,7 +63,6 @@ class WithheldTests(unittest.TestCase):
         self.assert_withheld(replay)
         self.append("applied", action="comment")
         self.assertTrue(self.journal.is_final(KEY, "legacy", "live", "f"))
-        self.assertEqual(self.journal.deferred_keys("pr"), [])
         self.assertEqual(self.journal.settled_outcome(KEY), "comment")
 
     def test_withheld_keeps_existing_defer_and_watch_and_does_not_undo_forever(self):
@@ -109,8 +107,7 @@ class WithheldTests(unittest.TestCase):
                     self.assertEqual(journal.watched_prs(), [])
                     self.assertEqual(journal.pending_gates(), [] if event == "gate_gone" else [key])
                     self.assertEqual(len(screen.watching), 0 if event == "gate_gone" else 1)
-                    self.assertEqual(journal.deferred_keys("deployment"),
-                                     [list(key)] if event == "withheld" else [])
+                    self.assertEqual(journal.defer_since(key) is not None, event == "withheld")
                     self.assertEqual((screen.stats.posted, screen.stats.dry_run), ((), ()))
                     if event == "withheld":
                         self.assertEqual(screen.watching[0].state, "withheld")

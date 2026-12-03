@@ -28,7 +28,7 @@ class Menu(ModalScreen):
 
     def compose(self):
         yield OptionList(*(Option(label, id=key) for key, label in self.ENTRIES), id="menu-options")
-        yield Static(footer_text(0, "↑↓ choose · Enter select · Esc close"), markup=False,
+        yield Static(footer_text(0, "↑↓ choose · Enter select · Esc close", ascii=self.app.ascii), markup=False,
                      classes="modal-navigation")
 
     def action_cancel(self):
@@ -78,7 +78,7 @@ class ScreenForm(ModalScreen):
             with Horizontal():
                 yield Button("Save", id="save", variant="primary")
                 yield Button("Cancel", id="cancel")
-        yield Static(footer_text(0, "Tab choose · Enter select · Esc cancel"), markup=False,
+        yield Static(footer_text(0, "Tab choose · Enter select · Esc cancel", ascii=self.app.ascii), markup=False,
                      classes="modal-navigation")
 
     def refresh_panel(self):

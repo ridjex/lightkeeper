@@ -292,8 +292,7 @@ class Observer:
             self.projection.pr_status(fields["status"])
         elif event == "sleeping":
             self.runtime = replace(self.runtime, phase=fields.get("phase", "sleeping"), phase_since=now,
-                                   current_item=None, next_check_at=now + fields["seconds"],
-                                   backoff=fields["seconds"] if fields.get("phase") == "backoff" else 0)
+                                   current_item=None, next_check_at=now + fields["seconds"])
         elif event == "tick_done":
             self.runtime = replace(self.runtime, last_check_at=now, last_check_ok=fields["ok"],
                                    last_check_seconds=fields["seconds"], current_item=None, phase="idle")
@@ -314,14 +313,12 @@ class Observer:
             alerts = {a.key: a for a in self.runtime.alerts}
             old = alerts.pop(key, None)
             if text:
-                level = fields.get("level", "error" if key in ("settings_error", "policy_error", "tick_failed", "unknown_write", "gh_identity", "engine_identity") else "warning")
+                level = fields.get("level", "error" if key in ("settings_error", "tick_failed", "unknown_write", "gh_identity", "engine_identity") else "warning")
                 alerts[key] = Alert(key, level, text, old.since if old else now,
                                     fields.get("repo", ""), fields.get("fix_command", ""),
                                     fields.get("scope", "all watched items"))
-            extra = {key: text} if key in ("policy_error", "search_saturated") else {}
-            if key == "tick_failed":
-                extra["last_error"] = text
+            self.runtime = replace(self.runtime, alerts=tuple(alerts.values()))
             if key == "reviewer_paused":
-                extra["reviewer_paused_until"] = now + fields.get("seconds", 0) if text else 0
-            self.runtime = replace(self.runtime, alerts=tuple(alerts.values()), **extra)
+                until = now + fields.get("seconds", 0) if text else 0
+                self.runtime = replace(self.runtime, reviewer_paused_until=until)
         self.publish()

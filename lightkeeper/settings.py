@@ -15,6 +15,7 @@ import tempfile
 import tomllib
 
 ACTIONS = ("approve", "request_changes", "comment")
+REPO_NAME = re.compile(r"[A-Za-z0-9-]+/(?!\.{1,2}$)[A-Za-z0-9_.-]+")
 
 
 class SettingsError(ValueError):
@@ -242,7 +243,7 @@ def load_settings(config_dir: str | Path | None = None, *, include_text: bool = 
     repos, notes = {}, {}
     for name, values in repos_raw.items():
         prefix = f'repos."{name}"'
-        if not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", name) or name.split("/")[1] in (".", ".."):
+        if not REPO_NAME.fullmatch(name):
             raise SettingsError(file, prefix, "expected an org/name repository name")
         _table(values, file, prefix, {"enabled", "start", "post", "allowed", "remarks", "deployments"})
         allowed = values.get("allowed", list(ACTIONS))
@@ -330,13 +331,68 @@ def write_lock(config: Path):
         os.close(fd)
 
 
+def _toml_statements(text: str):
+    """Let tomllib locate complete statements, including multiline strings and arrays."""
+    start = end = 0
+    for line in text.splitlines(keepends=True):
+        end += len(line)
+        try:
+            value = tomllib.loads(text[start:end])
+        except tomllib.TOMLDecodeError:
+            continue
+        yield start, end, value
+        start = end
+    if start != end:
+        raise ValueError("could not locate settings statements")
+
+
+def _patch_table(text: str, table: tuple[str, ...], changes: dict | None) -> str:
+    from .migrate import _toml_value
+    newline = "\r\n" if "\r\n" in text else "\n"
+    header = "[" + ".".join(_toml_value(key) for key in table) + "]" + newline
+    start = end = None
+    edits = []
+    remaining = dict(changes or {})
+    for first, last, value in _toml_statements(text):
+        if text[first:last].lstrip().startswith("["):
+            if start is not None:
+                end = first
+                break
+            path = []
+            while isinstance(value, dict) and len(value) == 1:
+                key, value = next(iter(value.items()))
+                path.append(key)
+            if tuple(path) == table:
+                start = first
+        elif start is not None:
+            for key in value.keys() & remaining.keys():
+                item = remaining.pop(key)
+                edits.append((first, last, f"{key} = {_toml_value(item)}{newline}" if item is not None else ""))
+    if start is None:
+        if changes is None:
+            raise ValueError("repository must use a separate TOML table before removal")
+        start = end = len(text)
+        addition = (newline if text and not text.endswith("\n") else "") + header
+    else:
+        end = len(text) if end is None else end
+        if changes is None:
+            return text[:start] + text[end:]
+        addition = newline if end and not text[:end].endswith("\n") else ""
+    addition += "".join(f"{key} = {_toml_value(value)}{newline}"
+                        for key, value in remaining.items() if value is not None)
+    edits.append((end, end, addition))
+    for first, last, replacement in sorted(edits, reverse=True):
+        text = text[:first] + replacement + text[last:]
+    return text
+
+
 def save_settings(config_dir: str | Path, patch: dict, expected_digest: str) -> Saved:
     """Apply one repository patch, one agent/comment field, or screen preferences.
 
     Shape: {"repos": {"org/name": {field: value, ...}}}; None removes a repo.
     Missing repos use RepoSettings defaults. Other sections use {section: {field: value}}.
+    Unchanged fields keep their original text; absent defaults stay implicit.
     """
-    from .migrate import settings_toml
     config = prepare_config_dir(config_dir)
     refuse_symlink(config / "settings.toml")
     def check_digest():
@@ -356,18 +412,30 @@ def save_settings(config_dir: str | Path, patch: dict, expected_digest: str) -> 
     try:
         if section == "repos":
             name, changes = next(iter(fields.items()))
-            repos = dict(current.repos)
+            table = ("repos", name)
+            before = current.repos.get(name, RepoSettings(name))
             if changes is None:
-                del repos[name]
+                if name not in current.repos:
+                    raise ValueError("repository is not configured")
             else:
                 if not isinstance(changes, dict) or "name" in changes:
                     raise ValueError("expected repository fields")
-                repos[name] = replace(repos.get(name, RepoSettings(name)), **changes)
-            candidate = replace(current, repos=repos)
+                replace(before, **changes)  # Reject unknown fields before touching the file.
         else:
-            candidate = replace(current, **{section: replace(getattr(current, section), **fields)})
-        content = ("# written by lightkeeper; comments are not kept\n"
-                   + settings_toml(candidate)).encode("utf-8")
+            table, changes = (section,), fields
+            before = getattr(current, section)
+            replace(before, **changes)
+        if changes is not None:
+            changes = {key: value for key, value in changes.items()
+                       if (tuple(value) if isinstance(value, list) else value) != getattr(before, key)
+                       or (type(value) is not type(getattr(before, key))
+                           and not isinstance(value, (list, tuple))
+                           and not (type(value) is int and type(getattr(before, key)) is float))}
+        text = (config / "settings.toml").read_bytes().decode("utf-8")
+        check_digest()
+        if changes or changes is None or (section == "repos" and name not in current.repos):
+            text = _patch_table(text, table, changes)
+        content = text.encode("utf-8")
     except (KeyError, TypeError, ValueError) as exc:
         raise SettingsError("settings.toml", "patch", str(exc)) from exc
     fd, temporary = tempfile.mkstemp(prefix=".settings-", suffix=".toml", dir=config)

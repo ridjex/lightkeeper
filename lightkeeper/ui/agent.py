@@ -13,7 +13,7 @@ from ..settings import validate_settings_file, validate_template
 from .editing import nonempty_utf8
 from .editor import open_editor
 from .repos import SettingsCache, error_text
-from .rich_view import age, footer_text, header_lines, multiline as text
+from .rich_view import age, footer_text, header_lines, multiline as text, symbols
 
 
 class AgentPanel(Screen):
@@ -69,17 +69,18 @@ class AgentPanel(Screen):
             snapshot, self.app.clock(), self.size.width, self.app.ascii, self.app.queued_text(snapshot)))
         profile = self.cache.profile if self.settings else rt.engine_profile
         identity = rt.engine_identity
-        auth = (f"{'ok' if identity.ok else 'failed'} · {identity.account or ''} · {identity.detail}"
+        dot = symbols(" · ", self.app.ascii)
+        auth = (f"{'ok' if identity.ok else 'failed'}{dot}{identity.account or ''}{dot}{identity.detail}"
                 if identity else "unchecked")
         fix = identity.fix_command if identity else None
         self.query_one("#agent-body", Static).update(text(
             f"lightkeeper {__version__}"
-            + (f" · update {rt.update_version} available: {UPGRADE}" if rt.updates and rt.update_version else "")
+            + (f"{dot}update {rt.update_version} available: {UPGRADE}" if rt.updates and rt.update_version else "")
             + "\n"
             + f"Engine: {rt.engine_name}\nModel: {rt.model}\nEffort: {rt.effort}\nProfile: {profile}\n"
             f"Auth: {auth}\nFix: {fix or 'none'}\n"
-            f"gh: {rt.gh_login or 'unchecked'}{' (unconfirmed)' if rt.gh_confirmed is False and rt.gh_login else ''} "
-            f"· expected: {rt.login or 'unconfigured'}\n"
+            f"gh: {rt.gh_login or 'unchecked'}{' (unconfirmed)' if rt.gh_confirmed is False and rt.gh_login else ''}"
+            f"{dot}expected:{rt.login or 'unconfigured'}\n"
             f"Config dir: {rt.config_dir}\nState dir: {rt.state_dir}\n"
             f"Notifications: {'on' if rt.notifications else 'off'}\n"
             f"{self.app.screen_rate()}\n"
@@ -87,7 +88,7 @@ class AgentPanel(Screen):
         result = rt.last_command.text if rt.last_command else ""
         self.query_one("#agent-footer", Static).update(footer_text(
             3, "t probe · c copy fix · e settings · r rules · T template · Esc back",
-            self._load_error or self.message or result))
+            self._load_error or self.message or result, self.app.ascii))
 
     def action_back(self):
         self.app.pop_screen()

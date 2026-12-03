@@ -53,7 +53,7 @@ class SaveTests(TestCase):
         self.assertEqual(result.settings.resolved_profile, str(self.root / 'profiles/test'))
         self.assertEqual(result.digest, hashlib.sha256(self.file.read_bytes()).hexdigest())
         self.assertEqual(self.file.stat().st_mode & 0o777, 0o600)
-        self.assertTrue(self.file.read_text().startswith('# written by lightkeeper; comments are not kept\n'))
+        self.assertTrue(self.file.read_text().startswith(SETTINGS))
         self.assertEqual(result.settings.repo('example/widget').remarks, 'all')
         self.assertEqual(set(self.root.iterdir()), {self.file, self.root / ".write-lock", self.root / "rules.md"})
         self.assertEqual((self.root / ".write-lock").stat().st_mode & 0o777, 0o600)

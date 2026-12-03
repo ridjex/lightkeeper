@@ -154,7 +154,8 @@ approval; the tool does not retry that write. Quitting during the POST waits for
 
 `lightkeeper --plain` prints transition lines instead; redirected output and `TERM=dumb`
 also use plain mode. Missing Textual falls back to plain with one warning. `--once` and `--dry-run` work in either mode.
-`LIGHTKEEPER_ASCII=1` selects ASCII glyphs; non-UTF-8 output does so automatically. `NO_COLOR`
+`LIGHTKEEPER_ASCII=1` selects ASCII glyphs for everything the tool writes itself (a cut line ends in `...`);
+non-UTF-8 output does so automatically. User content is not altered. `NO_COLOR`
 removes colour without removing state words. All modes keep `run.log` beside the journal (0600,
 5 MB with three rotated backups). `lightkeeper --status` prints watched, deferred, unknown, and recent notifications.
 

@@ -1,9 +1,9 @@
-"""Strict v2 contracts and retained legacy parser schemas."""
+"""Strict v2 answer contracts."""
 from copy import deepcopy
 import unittest
 
 from lightkeeper.models import AnswerV2, Finding, PR_ACTIONS
-from lightkeeper.reviewer import DEPLOY_SCHEMA, DEPLOY_SCHEMA_V2, PR_SCHEMA, PR_SCHEMA_V2
+from lightkeeper.reviewer import DEPLOY_SCHEMA_V2, PR_SCHEMA_V2
 from lightkeeper.reviewer import UnclearAnswer, parse_pr_answer_v2
 
 
@@ -121,16 +121,13 @@ class AnswerV2Tests(unittest.TestCase):
         parse_pr_answer_v2(obj)
         self.assertEqual(obj, before)
 
-    def test_schemas_are_additive_and_keep_legacy_contract(self):
-        self.assertEqual(PR_SCHEMA["required"], ["action", "body", "reason", "notify"])
-        self.assertNotIn("summary", PR_SCHEMA["properties"])
-        self.assertEqual(PR_SCHEMA["properties"]["body"]["maxLength"], 600)
+    def test_schemas_keep_the_v2_contract(self):
         self.assertNotIn("notify", PR_SCHEMA_V2["required"])
         self.assertFalse(PR_SCHEMA_V2["additionalProperties"])
         self.assertFalse(PR_SCHEMA_V2["properties"]["findings"]["items"]["additionalProperties"])
-        self.assertEqual(DEPLOY_SCHEMA["required"], ["decision", "reason"])
-        self.assertNotIn("summary", DEPLOY_SCHEMA["properties"])
         self.assertEqual(DEPLOY_SCHEMA_V2["required"], ["decision", "reason", "summary"])
         self.assertEqual(DEPLOY_SCHEMA_V2["properties"],
-                         {**DEPLOY_SCHEMA["properties"], "summary": {"type": "string", "maxLength": 300}})
+                         {"decision": {"type": "string", "enum": ["approve", "ignore"]},
+                          "reason": {"type": "string", "maxLength": 300},
+                          "summary": {"type": "string", "maxLength": 300}})
         self.assertFalse(DEPLOY_SCHEMA_V2["additionalProperties"])

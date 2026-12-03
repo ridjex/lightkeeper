@@ -59,9 +59,9 @@ class PostingTests(unittest.TestCase):
 
     def test_mentions_only_change_linkable_prose(self):
         cases = {"@@user": "user", "@@@user": "user", "@org/team": "org/team",
-                 "see @user, thanks": "see user, thanks"}
-        unchanged = ("a@b.com", "`@dataclass`", "lodash@4.17.21", "git@github.com:o/r",
-                     "packages/@scope/x.ts", "https://www.npmjs.com/package/@scope/pkg",
+                 "see @user, thanks": "see user, thanks", "_@user_": "_user_", "cc /@user": "cc /user"}
+        unchanged = ("packages/@scope/x.ts", "https://www.npmjs.com/package/@scope/pkg",
+                     "a@b.com", "`@dataclass`", "lodash@4.17.21", "git@github.com:o/r",
                      "`@user`", "a@@user")
         cases.update((text, text) for text in unchanged)
         for source, expected in cases.items():
@@ -70,7 +70,7 @@ class PostingTests(unittest.TestCase):
                 self.assertEqual(_model_text(expected), expected)
         finding = Finding("important", "diff", "Ask @@user", "@scope/x.ts", "@user")
         result = self.render(template="{findings}", findings=(finding,), disclose=False)
-        self.assertIn("Ask user [@scope/x.ts](@user)", result.body)
+        self.assertIn("Ask user [` @scope/x.ts `](%40user)", result.body)
 
     def test_shipped_template_matches_default(self):
         template = (Path(__file__).resolve().parents[1] / "lightkeeper" / "templates" / "template.md").read_text()
@@ -109,7 +109,7 @@ class PostingTests(unittest.TestCase):
         for remarks, count in (("blockers", 1), ("important", 2), ("all", 3)):
             with self.subTest(remarks=remarks):
                 result = self.render(remarks=remarks)
-                bullets = [f"- **{f.severity}** ({f.origin}): {f.text}" + (f" [{f.path}]" if f.path else "")
+                bullets = [f"- **{f.severity}** ({f.origin}): {f.text}" + (f" [` {f.path} `]" if f.path else "")
                            for f in FINDINGS[:count]]
                 self.assertEqual(result.body, "Public summary.\n\n" + "\n".join(bullets)
                                  + "\n\nAutomated review for @reviewer (lightkeeper)\n\n" + TRACE)
@@ -120,7 +120,7 @@ class PostingTests(unittest.TestCase):
     def test_disclosure_off_and_custom_template(self):
         result = self.render(template="Review: {summary}\n{disclosure}\n{findings}", disclose=False, remarks="blockers")
         self.assertEqual(result.body, "Review: Public summary.\n\n- **blocker** (diff): Fix the condition."
-                         " [src/example.py]\n\n" + TRACE)
+                         " [` src/example.py `]\n\n" + TRACE)
         self.assertNotIn("Automated review", result.body)
         self.assertTrue(is_automated(result.body))
         self.assertEqual(self.render(template="{summary}").published_findings, 0)
@@ -138,7 +138,7 @@ class PostingTests(unittest.TestCase):
         result = self.render(summary="{findings} {reason}", findings=(finding,),
                              template="{summary}\n{findings}\n{summary}\n{disclosure}", disclose=False)
         self.assertEqual(result.body, '{findings} {reason}\n- **important** (review): {summary} {disclosure} {reason}'
-                         ' {"x": 1} [{findings}.py]\n{findings} {reason}\n\n' + TRACE)
+                         ' {"x": 1} [` {findings}.py `]\n{findings} {reason}\n\n' + TRACE)
 
     def test_blank_why_withholds_comment_and_request_changes_even_with_summary(self):
         for action in ("request_changes", "comment", "approve", "nothing"):
@@ -194,9 +194,9 @@ class PostingTests(unittest.TestCase):
 
     def test_finding_url_with_and_without_path(self):
         for path, url, location in (("src/example.py", "https://example.invalid/check",
-                                    " [src/example.py](https://example.invalid/check)"),
+                                    " [` src/example.py `](https://example.invalid/check)"),
                                    (None, "https://example.invalid/check", " (https://example.invalid/check)"),
-                                   ("src/example.py", None, " [src/example.py]"), (None, None, "")):
+                                   ("src/example.py", None, " [` src/example.py `]"), (None, None, "")):
             with self.subTest(path=path, url=url):
                 result = self.render(summary="", findings=(Finding("blocker", "diff", "Fix this.", path, url),),
                                      template="{findings}", disclose=False)

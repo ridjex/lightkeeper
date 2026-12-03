@@ -4,6 +4,17 @@ All notable changes to lightkeeper. The format follows [Keep a Changelog](https:
 
 ## [Unreleased]
 
+### Changed
+
+- The backlog is closed: `docs/backlog.md` lists what was closed without a change and why each known limit is
+  accepted. `docs/decisions.md` is newest first again and marks superseded entries; `docs/release.md` includes
+  the changelog step.
+
+### Fixed
+
+- `LIGHTKEEPER_ASCII=1` (and a non-UTF-8 terminal) shows only ASCII in the tool's own text: separators, key
+  hints, repeat counts and the mark on a cut line. Text written by people or the model is shown unchanged.
+
 ## [0.2.6] — 2026-12-03
 
 ### Changed

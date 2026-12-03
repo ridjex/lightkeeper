@@ -5,6 +5,7 @@ import unicodedata
 
 from .models import AnswerV2, MARKER
 from .settings import CommentSettings, RepoSettings, SettingsError
+from .workspace import escape
 
 BODY_MAX_CHARS = 4_000
 DEFAULT_TEMPLATE = "🔭 {why}\n\n{watch}"
@@ -20,14 +21,38 @@ class Rendered:
     withheld_reason: str | None = None
 
 
+# Only closed runs on one line are code; line-based truncation cannot remove their closer.
+_CODE_SPAN = re.compile(r"(?<![\\`])(`+)(?!`).*?(?<!`)\1(?!`)")
+# "/@scope/" is a path segment, not a mention; "_@name_" is emphasis around a live mention.
+_MENTION = re.compile(r"(?<![A-Za-z0-9@])@+(?=[A-Za-z0-9_])(?!(?<=/@)[A-Za-z0-9_.-]+/)")
+
+
+def _mention_spans(text: str):
+    cursor = 0
+    for code in _CODE_SPAN.finditer(text):
+        yield from ((m.start(), m.end()) for m in _MENTION.finditer(text, cursor, code.start()))
+        cursor = code.end()
+    yield from ((m.start(), m.end()) for m in _MENTION.finditer(text, cursor))
+
+
+def _neutralise_mentions(text: str) -> str:
+    for first, last in reversed(list(_mention_spans(text))):
+        text = text[:first] + text[last:]
+    return text
+
+
+def _finding_path(path: str) -> str:
+    # Paths are literal data: strip mentions even inside model-provided backticks.
+    path = escape(_model_text(path, neutralise_mentions=False))   # shown in a code span, where "@" is inert
+    fence = "`" * (1 + max((len(run) for run in re.findall(r"`+", path)), default=0))
+    return f"{fence} {path} {fence}"
+
+
 def _model_text(text: str, *, neutralise_mentions: bool = True) -> str:
-    if neutralise_mentions:
-        parts = text.split("`")
-        parts[::2] = [re.sub(r"(?<![A-Za-z0-9_./@])@+(?=[A-Za-z0-9_])", "", part)
-                     for part in parts[::2]]
-        text = "`".join(parts)
-    # Escape block fence lines without changing inline code spans.
+    # Escape block fence lines before deciding which backticks can open code spans.
     text = re.sub(r"(?m)^([ \t]*)(`{3,}|~{3,})", r"\1\\\2", text)
+    if neutralise_mentions:
+        text = _neutralise_mentions(text)
     # Model text must never open or close an HTML comment, including a forged v2 trace.
     text = text.replace("<!--", "<!‑‑").replace("-->", "‑‑>")
     # Neutralise visible v1 marker-like lines so readers cannot mistake them for provenance: a no-break
@@ -69,8 +94,8 @@ def render_body(answer: AnswerV2, template: str, comment: CommentSettings, repo:
 
     bullets = []
     for finding in findings:
-        path = _model_text(finding.path, neutralise_mentions=False) if finding.path else ""
-        url = _model_text(finding.url, neutralise_mentions=False) if finding.url else ""
+        path = _finding_path(finding.path) if finding.path else ""
+        url = _model_text(finding.url.replace("@", "%40"), neutralise_mentions=False) if finding.url else ""
         location = (f" [{path}]({url})" if url else f" [{path}]") if path else (f" ({url})" if url else "")
         bullets.append(f"- **{finding.severity}** ({finding.origin}): {_model_text(finding.text)}" + location)
     disclosure = f"Automated review for @{login} (lightkeeper)"
@@ -81,7 +106,7 @@ def render_body(answer: AnswerV2, template: str, comment: CommentSettings, repo:
               "{disclosure}": disclosure if comment.disclose else ""}
     # Substitute only tokens in the template, never tokens introduced by model text.
     def assemble():
-        parts, finding_ends = [], []
+        parts, finding_ends, model_ranges = [], [], []
         cursor = size = 0
         for match in PLACEHOLDER.finditer(template):
             literal = template[cursor:match.start()]
@@ -94,10 +119,23 @@ def render_body(answer: AnswerV2, template: str, comment: CommentSettings, repo:
                     finding_ends.append((index, end))
             value = values[match.group()]
             parts.append(value)
+            if value and match.group() != "{disclosure}":
+                model_ranges.append((size, size + len(value)))
             size += len(value)
             cursor = match.end()
         parts.append(template[cursor:])
         body = "".join(parts)
+        def from_model(first, last):
+            return any(start < last and end > first for start, end in model_ranges)
+        # Adjacent placeholders can assemble delimiters; preserve comments wholly owned by the template.
+        body = re.sub(r"<!--|-->", lambda m: m.group().replace("--", "‑‑")
+                      if from_model(m.start(), m.end()) else m.group(), body)
+        # Joining placeholders can also merge backtick runs and expose formerly quoted mentions.
+        mentions = [(first, last) for first, last in _mention_spans(body) if from_model(first, last)]
+        for first, last in reversed(mentions):
+            body = body[:first] + body[last:]
+        finding_ends = [(index, end - sum(last - first for first, last in mentions if last <= end))
+                        for index, end in finding_ends]
         finding_ends = [(index, len(re.sub(r"\n{3,}", "\n\n", body[:end])))
                         for index, end in finding_ends]
         body = re.sub(r"\n{3,}", "\n\n", body).rstrip()

@@ -1,7 +1,5 @@
 # lightkeeper — design
 
-Legacy answer schema and v1 marker reader retained for journals written by earlier versions.
-
 ## What the tool is for
 
 - The tool gives one person's independent opinion. Other people's reviews, including those posted by
