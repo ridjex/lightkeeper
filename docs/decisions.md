@@ -3,6 +3,9 @@
 Why things are the way they are. Newest first. Entries are short on purpose; the reasoning behind a change
 belongs in its commit and pull request.
 
+- 2026-12-03 · **Watching is ordered by what the owner must look at, and old approvals fold:** needs-you, reviewing, unfinished, approved, newest first; pull requests approved more than 24 hours ago fold into one row, because a list of 45 rows hid the unfinished ones below the fold. The fold is presentation only.
+- 2026-12-03 · **A refresh keeps the cursor by item identity and does not rebuild an unchanged table:** rebuilding every few seconds reset the scroll position.
+- 2026-12-03 · **Mention neutralisation stops at Markdown the tool does not parse:** inline HTML, autolinks and table cells can still split a code span; closing that would need a Markdown parser.
 - 2026-12-03 · **The screen clears an alert by the notify record's tag, not by its text:** `ci-wait` ends with any event that ends the wait, `dismissed` survives the `ignore` it causes.
 - 2026-11-25 · **A file without a patch no longer refuses an approval:** in practice such files were generated text, vendored wheels and fixtures; the owner chose speed over a human look at each one. The model still sees them marked.
 - 2026-11-25 · **Quarantine needs three "no access" answers in a row:** GitHub once answered 404 for seconds on two repositories at once, and a single answer quarantined both until restart.

@@ -4,6 +4,8 @@ All notable changes to lightkeeper. The format follows [Keep a Changelog](https:
 
 ## [Unreleased]
 
+## [0.2.7] — 2026-12-03
+
 ### Changed
 
 - The backlog is closed: `docs/backlog.md` lists what was closed without a change and why each known limit is
@@ -16,6 +18,15 @@ All notable changes to lightkeeper. The format follows [Keep a Changelog](https:
 
 ### Fixed
 
+- Saving a settings form writes only the keys you changed: keys you never wrote keep following the defaults
+  of the installed version, and other tables are left untouched.
+- When GitHub rate-limits one item, the rest of that check is skipped and the next one backs off.
+- A deployment gate is not approved when one of its jobs failed while the model was assessing it.
+- Model text cannot mention people through an unpaired backtick, `_@name_` or a finding's link, and cannot
+  assemble an HTML comment across adjacent template fields. A link keeps working (`@` becomes `%40`).
+- Model text cannot forge a line in `run.log` or `--plain` output; `--status` output is safe for a terminal.
+- A quota pause is capped at eight days; a bogus far-future reset no longer pauses reviews until restart.
+- Repository names `org/.` and `org/..` are rejected.
 - The screen no longer jumps on a refresh: Watching and History keep their scroll position, and the cursor stays
   on the same item, or moves to the nearest row when that item is gone.
 - A repository access check shows its separator in ASCII too when the screen is in ASCII mode.
